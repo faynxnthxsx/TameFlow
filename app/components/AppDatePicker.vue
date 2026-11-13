@@ -1,100 +1,209 @@
 <script setup lang="ts">
-
-// เรียกใช้งานคำสั่งพิเศษของ Vue (Compiler Macro) เพื่อรับค่าและตั้งค่าเริ่มต้น
 const props = withDefaults(
-  defineProps<{ modelValue: string; placeholder?: string }>(),
-  { placeholder: '' }
+  defineProps<{
+    modelValue?: string | null
+    placeholder?: string
+    disabled?: boolean
+  }>(),
+  { modelValue: '', placeholder: '', disabled: false }
 )
 
-//// ประกาศ emit สำหรับ v-model โดยค่าที่ส่งไปยัง parent component ต้องเป็น string เท่านั้น
 const emit = defineEmits<{ 'update:modelValue': [string] }>()
-
 const { t, locale } = useI18n()
 
 const open = ref(false)
 const dropUp = ref(false)
 const root = ref<HTMLElement | null>(null)
-onClickOutside(root, () => (open.value = false)) 
 
-function toIso(d: Date) {
+onClickOutside(root, () => (open.value = false))
+
+function toIso(d: Date): string {
   const y = d.getFullYear()
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${day}`
 }
-function fromIso(s: string): Date | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+
+function fromIso(s?: string | null): Date | null {
+  if (!s) return null
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s)
   return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null
-}
-function startOfMonth(d: Date) {
-  return new Date(d.getFullYear(), d.getMonth(), 1)
 }
 
 const today = new Date()
 const todayIso = toIso(today)
 
-// Committed value → the label shown on the closed trigger.
+// Committed date object
 const committed = computed(() => fromIso(props.modelValue))
-const displayLabel = computed(() =>
-  committed.value
-    ? committed.value.toLocaleDateString(locale.value, { dateStyle: 'medium' })
-    : ''
-)
 
-// Draft (uncommitted) selection + the month currently on screen.
-const draft = ref(props.modelValue)
-const view = ref(startOfMonth(fromIso(props.modelValue) ?? today))
+// Formatted display label on closed trigger
+const displayLabel = computed(() => {
+  if (!committed.value) return ''
+  return committed.value.toLocaleDateString(locale.value, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric'
+  })
+})
+
+// Current month being viewed in calendar
+const currentMonth = ref(
+  new Date(
+    (committed.value ?? today).getFullYear(),
+    (committed.value ?? today).getMonth(),
+    1
+  )
+)
 
 watch(open, (isOpen) => {
   if (!isOpen) return
-  // Open with a default selection: the committed value, or today when empty...
-  draft.value = props.modelValue || todayIso
-  view.value = startOfMonth(fromIso(draft.value) ?? today)
-  // ...then decide whether to drop up or down based on available room.
+  if (committed.value) {
+    currentMonth.value = new Date(
+      committed.value.getFullYear(),
+      committed.value.getMonth(),
+      1
+    )
+  } else {
+    currentMonth.value = new Date(today.getFullYear(), today.getMonth(), 1)
+  }
+
   nextTick(() => {
     const rect = root.value?.getBoundingClientRect()
     if (!rect) return
-    const PANEL = 380
-    dropUp.value = window.innerHeight - rect.bottom < PANEL && rect.top > PANEL
+    const PANEL_HEIGHT = 360
+    dropUp.value =
+      window.innerHeight - rect.bottom < PANEL_HEIGHT && rect.top > PANEL_HEIGHT
   })
 })
 
 const monthLabel = computed(() =>
-  view.value.toLocaleDateString(locale.value, { month: 'long', year: 'numeric' })
+  currentMonth.value.toLocaleDateString(locale.value, {
+    month: 'long',
+    year: 'numeric'
+  })
 )
 
-// Sunday-first short weekday headers, localized via Intl (2024-01-07 is a Sunday).
+// Weekday headers: Sunday to Saturday
 const weekdays = computed(() =>
-  Array.from({ length: 7 }, (_, i) =>
-    new Date(2024, 0, 7 + i).toLocaleDateString(locale.value, { weekday: 'short' }).slice(0, 2)
-  )
+  Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(2024, 0, 7 + i)
+    return d.toLocaleDateString(locale.value, { weekday: 'narrow' })
+  })
 )
 
-// Calendar cells: leading blanks to align the 1st under its weekday, every day
-// of the month, then trailing blanks to complete the final week row.
-const cells = computed(() => {
-  const first = view.value
-  const offset = first.getDay() // 0 = Sunday
-  const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate()
-  const out: (Date | null)[] = Array.from({ length: offset }, () => null)
-  for (let d = 1; d <= daysInMonth; d++) {
-    out.push(new Date(first.getFullYear(), first.getMonth(), d))
+interface CalCell {
+  date: Date
+  iso: string
+  isCurrentMonth: boolean
+  isToday: boolean
+  isSelected: boolean
+}
+
+// Complete 35 or 42 grid cells including trailing/leading days
+const gridCells = computed<CalCell[]>(() => {
+  const y = currentMonth.value.getFullYear()
+  const m = currentMonth.value.getMonth()
+
+  const firstDayOfMonth = new Date(y, m, 1)
+  const startDayOfWeek = firstDayOfMonth.getDay() // 0 = Sunday
+
+  const daysInCurrentMonth = new Date(y, m + 1, 0).getDate()
+  const daysInPrevMonth = new Date(y, m, 0).getDate()
+
+  const cells: CalCell[] = []
+
+  // 1. Trailing days from previous month
+  for (let i = startDayOfWeek - 1; i >= 0; i--) {
+    const d = new Date(y, m - 1, daysInPrevMonth - i)
+    const iso = toIso(d)
+    cells.push({
+      date: d,
+      iso,
+      isCurrentMonth: false,
+      isToday: iso === todayIso,
+      isSelected: iso === props.modelValue
+    })
   }
-  while (out.length % 7 !== 0) out.push(null)
-  return out
+
+  // 2. Days in current month
+  for (let d = 1; d <= daysInCurrentMonth; d++) {
+    const date = new Date(y, m, d)
+    const iso = toIso(date)
+    cells.push({
+      date,
+      iso,
+      isCurrentMonth: true,
+      isToday: iso === todayIso,
+      isSelected: iso === props.modelValue
+    })
+  }
+
+  // 3. Leading days for next month to complete row of 7
+  let nextDay = 1
+  while (cells.length % 7 !== 0 || cells.length < 35) {
+    const date = new Date(y, m + 1, nextDay++)
+    const iso = toIso(date)
+    cells.push({
+      date,
+      iso,
+      isCurrentMonth: false,
+      isToday: iso === todayIso,
+      isSelected: iso === props.modelValue
+    })
+  }
+
+  return cells
 })
 
-function shiftMonth(delta: number) {
-  view.value = new Date(view.value.getFullYear(), view.value.getMonth() + delta, 1)
+function prevMonth() {
+  currentMonth.value = new Date(
+    currentMonth.value.getFullYear(),
+    currentMonth.value.getMonth() - 1,
+    1
+  )
 }
-function selectDay(d: Date) {
-  draft.value = toIso(d) // stage only — no commit, panel stays open
+
+function nextMonth() {
+  currentMonth.value = new Date(
+    currentMonth.value.getFullYear(),
+    currentMonth.value.getMonth() + 1,
+    1
+  )
 }
-function confirm() {
-  emit('update:modelValue', draft.value)
+
+function jumpToday() {
+  currentMonth.value = new Date(today.getFullYear(), today.getMonth(), 1)
+}
+
+// Quick presets
+function selectPreset(type: 'today' | 'tomorrow' | 'nextWeek' | 'endOfMonth' | 'clear') {
+  if (type === 'clear') {
+    emit('update:modelValue', '')
+    open.value = false
+    return
+  }
+
+  const d = new Date()
+  if (type === 'today') {
+    // already today
+  } else if (type === 'tomorrow') {
+    d.setDate(d.getDate() + 1)
+  } else if (type === 'nextWeek') {
+    d.setDate(d.getDate() + 7)
+  } else if (type === 'endOfMonth') {
+    d.setMonth(d.getMonth() + 1, 0)
+  }
+
+  emit('update:modelValue', toIso(d))
   open.value = false
 }
-function clearField() {
+
+function selectCell(cell: CalCell) {
+  emit('update:modelValue', cell.iso)
+  open.value = false
+}
+
+function clear() {
   emit('update:modelValue', '')
   open.value = false
 }
@@ -102,110 +211,167 @@ function clearField() {
 
 <template>
   <div ref="root" class="relative">
+    <!-- Trigger Input Box -->
     <div
-      class="flex w-full items-center gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-sm text-text transition hover:border-primary/60"
-      :class="{ 'border-primary ring-2 ring-primary/20': open }"
+      class="flex h-10 w-full items-center justify-between border bg-surface px-3 text-xs text-text transition"
+      :class="[
+        open ? 'border-primary shadow-xs' : 'border-border hover:border-primary/60',
+        disabled ? 'opacity-60 cursor-not-allowed bg-surface-alt' : 'cursor-pointer'
+      ]"
+      @click="!disabled && (open = !open)"
     >
-      <button
-        type="button"
-        class="flex min-w-0 flex-1 items-center gap-2 text-left focus:outline-none"
-        @click="open = !open"
-      >
-        <AppIcon name="calendar" class="h-4 w-4 shrink-0 text-text-muted" />
-        <span class="min-w-0 flex-1 truncate" :class="{ 'text-text-muted': !displayLabel }">
-          {{ displayLabel || placeholder }}
+      <div class="flex items-center gap-2 min-w-0">
+        <AppIcon
+          name="calendar"
+          class="h-3.5 w-3.5 shrink-0"
+          :class="displayLabel ? 'text-primary' : 'text-text-muted'"
+        />
+        <span
+          class="truncate text-xs font-medium"
+          :class="displayLabel ? 'text-text' : 'text-text-muted/60'"
+        >
+          {{ displayLabel || placeholder || 'เลือกวันที่...' }}
         </span>
-      </button>
-      <button
-        v-if="displayLabel"
-        type="button"
-        class="shrink-0 rounded p-0.5 text-text-muted transition hover:text-danger"
-        :aria-label="t('common.clear')"
-        @click.stop="clearField"
-      >
-        <AppIcon name="x" class="h-3.5 w-3.5" />
-      </button>
+      </div>
+
+      <div class="flex items-center gap-1 shrink-0">
+        <button
+          v-if="displayLabel && !disabled"
+          type="button"
+          class="grid h-4 w-4 place-items-center text-text-muted hover:text-danger transition"
+          :title="t('common.clear')"
+          @click.stop="clear"
+        >
+          <AppIcon name="x" class="h-3 w-3" />
+        </button>
+        <AppIcon
+          name="chevron-down"
+          class="h-3 w-3 text-text-muted transition-transform"
+          :class="{ 'rotate-180 text-primary': open }"
+        />
+      </div>
     </div>
 
+    <!-- Dropdown Calendar Popover -->
     <Transition
-      enter-active-class="transition duration-100 ease-out"
-      enter-from-class="-translate-y-1 opacity-0"
-      leave-active-class="transition duration-75 ease-in"
-      leave-to-class="-translate-y-1 opacity-0"
+      enter-active-class="transition duration-120 ease-out"
+      enter-from-class="scale-95 opacity-0"
+      enter-to-class="scale-100 opacity-100"
+      leave-active-class="transition duration-100 ease-in"
+      leave-from-class="scale-100 opacity-100"
+      leave-to-class="scale-95 opacity-0"
     >
       <div
         v-if="open"
-        class="absolute z-20 w-72 rounded-2xl border border-border bg-surface p-3 shadow-modal"
+        class="absolute z-50 w-72 sm:w-80 border border-border bg-surface p-3.5 shadow-modal"
         :class="dropUp ? 'bottom-full mb-1.5' : 'top-full mt-1.5'"
       >
-        <!-- Month header -->
-        <div class="flex items-center justify-between px-1">
+        <!-- Quick Presets Row -->
+        <div class="flex flex-wrap items-center gap-1 border-b border-border pb-2.5">
           <button
             type="button"
-            class="grid h-8 w-8 place-items-center rounded-lg text-text-muted transition hover:bg-surface-alt hover:text-text"
-            @click="shiftMonth(-1)"
+            class="border border-border bg-surface px-2 py-0.5 text-[10px] font-semibold text-text-muted hover:border-primary hover:bg-primary/10 hover:text-primary transition"
+            @click="selectPreset('today')"
           >
-            <AppIcon name="chevron-left" class="h-4 w-4" />
+            วันนี้
           </button>
-          <span class="text-sm font-semibold capitalize text-text">{{ monthLabel }}</span>
           <button
             type="button"
-            class="grid h-8 w-8 place-items-center rounded-lg text-text-muted transition hover:bg-surface-alt hover:text-text"
-            @click="shiftMonth(1)"
+            class="border border-border bg-surface px-2 py-0.5 text-[10px] font-semibold text-text-muted hover:border-primary hover:bg-primary/10 hover:text-primary transition"
+            @click="selectPreset('tomorrow')"
           >
-            <AppIcon name="chevron-right" class="h-4 w-4" />
+            พรุ่งนี้
+          </button>
+          <button
+            type="button"
+            class="border border-border bg-surface px-2 py-0.5 text-[10px] font-semibold text-text-muted hover:border-primary hover:bg-primary/10 hover:text-primary transition"
+            @click="selectPreset('nextWeek')"
+          >
+            +1 สัปดาห์
+          </button>
+          <button
+            type="button"
+            class="border border-border bg-surface px-2 py-0.5 text-[10px] font-semibold text-text-muted hover:border-primary hover:bg-primary/10 hover:text-primary transition"
+            @click="selectPreset('endOfMonth')"
+          >
+            สิ้นเดือน
+          </button>
+          <button
+            v-if="modelValue"
+            type="button"
+            class="ml-auto text-[10px] font-medium text-danger hover:underline"
+            @click="selectPreset('clear')"
+          >
+            ล้าง
           </button>
         </div>
 
-        <!-- Weekday row -->
-        <div class="mt-2 grid grid-cols-7 gap-1">
+        <!-- Month Navigation Header -->
+        <div class="mt-2.5 flex items-center justify-between px-1">
+          <span class="text-xs font-bold text-text uppercase tracking-wider capitalize">
+            {{ monthLabel }}
+          </span>
+
+          <div class="flex items-center gap-1">
+            <button
+              type="button"
+              class="border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted hover:text-text transition"
+              @click="jumpToday"
+            >
+              เดือนนี้
+            </button>
+            <button
+              type="button"
+              class="grid h-6 w-6 place-items-center border border-border bg-surface text-text-muted hover:bg-surface-alt hover:text-text transition"
+              @click="prevMonth"
+            >
+              <AppIcon name="chevron-left" class="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              class="grid h-6 w-6 place-items-center border border-border bg-surface text-text-muted hover:bg-surface-alt hover:text-text transition"
+              @click="nextMonth"
+            >
+              <AppIcon name="chevron-right" class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <!-- Weekday Headers -->
+        <div class="mt-2 grid grid-cols-7 border-y border-border/60 bg-surface-alt/40 py-1 text-center">
           <span
             v-for="(w, i) in weekdays"
             :key="i"
-            class="grid h-7 place-items-center text-xs font-medium text-text-muted"
+            class="text-[10px] font-bold uppercase tracking-wider text-text-muted"
           >
             {{ w }}
           </span>
         </div>
 
-        <!-- Days -->
-        <div class="grid grid-cols-7 gap-1">
-          <template v-for="(cell, i) in cells" :key="i">
-            <span v-if="!cell" class="h-9" />
-            <button
-              v-else
-              type="button"
-              class="grid h-9 place-items-center rounded-lg text-sm transition"
-              :class="[
-                toIso(cell) === draft
-                  ? 'bg-primary font-semibold text-primary-fg'
-                  : 'text-text hover:bg-surface-alt',
-                toIso(cell) === todayIso && toIso(cell) !== draft
-                  ? 'font-semibold text-primary ring-1 ring-inset ring-primary/40'
-                  : ''
-              ]"
-              @click="selectDay(cell)"
-            >
-              {{ cell.getDate() }}
-            </button>
-          </template>
-        </div>
-
-        <!-- Footer: dismiss / commit -->
-        <div class="mt-3 flex items-center justify-end gap-1.5 border-t border-border pt-3">
+        <!-- Day Cells (Instant 1-Click Select) -->
+        <div class="mt-1.5 grid grid-cols-7 gap-1">
           <button
+            v-for="cell in gridCells"
+            :key="cell.iso"
             type="button"
-            class="rounded-lg px-2.5 py-1.5 text-xs font-medium text-text-muted transition hover:text-text"
-            @click="open = false"
+            class="relative grid h-8 place-items-center text-xs transition"
+            :class="[
+              cell.isSelected
+                ? 'bg-primary font-bold text-primary-fg shadow-xs ring-1 ring-primary'
+                : cell.isCurrentMonth
+                  ? 'text-text hover:bg-primary/10 hover:text-primary font-medium'
+                  : 'text-text-muted/40 hover:bg-surface-alt font-normal',
+              cell.isToday && !cell.isSelected
+                ? 'border border-primary font-bold text-primary bg-primary/5'
+                : ''
+            ]"
+            @click="selectCell(cell)"
           >
-            {{ t('common.cancel') }}
-          </button>
-          <button
-            type="button"
-            class="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-fg transition hover:bg-primary-hover"
-            @click="confirm"
-          >
-            {{ t('common.confirm') }}
+            <span>{{ cell.date.getDate() }}</span>
+            <span
+              v-if="cell.isToday && !cell.isSelected"
+              class="absolute bottom-0.5 h-1 w-1 bg-primary"
+            />
           </button>
         </div>
       </div>

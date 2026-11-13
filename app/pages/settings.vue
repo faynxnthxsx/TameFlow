@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { SUPPORTED_LOCALES } from '~/composables/useLocalePreference'
 
-
 const { t, locale } = useI18n()
 const { theme, THEMES, setTheme } = useTheme()
 const { locale: appLocale, setPreferredLocale } = useLocalePreference()
@@ -70,8 +69,6 @@ function formatDate(iso: string | null) {
   return iso ? new Date(iso).toLocaleDateString(locale.value, { day: 'numeric', month: 'short', year: 'numeric' }) : '—'
 }
 
-
-
 // --- change password ---
 const showPw = ref(false)
 const pw = ref('')
@@ -79,7 +76,6 @@ const pw2 = ref('')
 const pwErr = ref('')
 const pwOk = ref(false)
 const savingPw = ref(false)
-// Live validation so the user is told as they type, not only after submitting.
 const pwShort = computed(() => pw.value.length > 0 && pw.value.length < 8)
 const pwMismatch = computed(() => pw2.value.length > 0 && pw.value !== pw2.value)
 const pwValid = computed(() => pw.value.length >= 8 && pw.value === pw2.value)
@@ -146,309 +142,444 @@ async function disconnectLine() {
 
 <template>
   <div class="mx-auto max-w-6xl">
-    <h1 class="text-2xl font-bold text-text">{{ t('nav.settings') }}</h1>
-    <p class="mt-1 text-sm text-text-muted">{{ t('settings.subtitle') }}</p>
+    <!-- Header -->
+    <div class="border-b border-border pb-4">
+      <h1 class="text-2xl font-bold tracking-tight text-text">{{ t('nav.settings') }}</h1>
+      <p class="mt-1 text-xs text-text-muted leading-relaxed">{{ t('settings.subtitle') }}</p>
+    </div>
 
-    <div class="mt-6 flex flex-col gap-6 lg:flex-row">
-      <!-- Main column -->
-      <div class="min-w-0 flex-1 space-y-4">
-        <!-- Profile card -->
-        <section class="overflow-hidden rounded-2xl border border-border bg-surface shadow-card">
-          <div class="h-16 bg-gradient-to-br from-primary to-primary-hover" />
-          <div class="px-6 pb-5">
-            <div class="flex flex-wrap items-center gap-4">
+    <!-- Main Content Layout -->
+    <div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-3">
+      <!-- Left Column: Preferences, Integrations, Account (2 cols) -->
+      <div class="space-y-6 lg:col-span-2">
+        <!-- Appearance & Language Card -->
+        <section class="border border-border bg-surface p-5 shadow-card">
+          <div class="flex items-center gap-2 border-b border-border pb-3">
+            <span class="grid h-7 w-7 place-items-center bg-primary/10 text-primary">
+              <AppIcon name="settings" class="h-4 w-4" />
+            </span>
+            <div>
+              <h2 class="text-sm font-bold text-text">{{ t('theme.label') }} & {{ t('language.label') }}</h2>
+              <p class="text-[11px] text-text-muted">{{ t('settings.appearanceDesc') }}</p>
+            </div>
+          </div>
+
+          <div class="mt-4 space-y-4">
+            <!-- Theme Selector -->
+            <div>
+              <label class="mb-2 block text-xs font-semibold uppercase tracking-wider text-text-muted">
+                {{ t('theme.label') }}
+              </label>
+              <div class="grid grid-cols-3 gap-2.5">
+                <button
+                  v-for="opt in THEMES"
+                  :key="opt.id"
+                  type="button"
+                  class="flex items-center gap-2.5 border p-2.5 text-xs font-semibold uppercase tracking-wider transition text-left"
+                  :class="theme === opt.id ? 'border-primary bg-primary/10 text-primary shadow-xs' : 'border-border bg-surface text-text-muted hover:border-text-muted hover:text-text'"
+                  @click="setTheme(opt.id)"
+                >
+                  <span
+                    class="h-3.5 w-3.5 shrink-0 border border-border"
+                    :class="opt.isDark ? 'bg-zinc-900' : 'bg-white'"
+                  />
+                  <span class="truncate flex-1">{{ t(opt.labelKey) }}</span>
+                  <AppIcon v-if="theme === opt.id" name="check" class="h-3.5 w-3.5 shrink-0" />
+                </button>
+              </div>
+            </div>
+
+            <!-- Language Selector -->
+            <div class="border-t border-border/60 pt-4">
+              <label class="mb-2 block text-xs font-semibold uppercase tracking-wider text-text-muted">
+                {{ t('language.label') }}
+              </label>
+              <div class="grid grid-cols-3 gap-2.5">
+                <button
+                  v-for="lc in SUPPORTED_LOCALES"
+                  :key="lc"
+                  type="button"
+                  class="flex items-center gap-2.5 border p-2.5 text-xs font-semibold uppercase tracking-wider transition text-left"
+                  :class="appLocale === lc ? 'border-primary bg-primary/10 text-primary shadow-xs' : 'border-border bg-surface text-text-muted hover:border-text-muted hover:text-text'"
+                  @click="setPreferredLocale(lc)"
+                >
+                  <AppFlag :code="lc" class="h-3.5 w-5 shrink-0 object-cover" />
+                  <span class="truncate flex-1">{{ t(`language.${lc}`) }}</span>
+                  <AppIcon v-if="appLocale === lc" name="check" class="h-3.5 w-3.5 shrink-0" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- LINE Notification Integration -->
+        <section class="border border-border bg-surface p-5 shadow-card">
+          <div class="flex items-center justify-between border-b border-border pb-3">
+            <div class="flex items-center gap-2">
+              <span class="grid h-7 w-7 place-items-center bg-[#00B900]/10 text-[#00B900]">
+                <AppIcon name="bell" class="h-4 w-4" />
+              </span>
+              <div>
+                <h2 class="text-sm font-bold text-text">การแจ้งเตือน LINE</h2>
+                <p class="text-[11px] text-text-muted">รับการแจ้งเตือนงานใหม่และการมอบหมายผ่าน LINE</p>
+              </div>
+            </div>
+            <span
+              v-if="data?.lineUserId"
+              class="border border-[#00B900]/30 bg-[#00B900]/10 px-2 py-0.5 text-[10px] font-bold text-[#00B900]"
+            >
+              เชื่อมต่อแล้ว
+            </span>
+          </div>
+
+          <div class="mt-4">
+            <div v-if="pending" class="flex h-16 items-center justify-center border border-dashed border-border bg-surface-alt/40 text-xs text-text-muted">
+              กำลังตรวจสอบสถานะการเชื่อมต่อ...
+            </div>
+
+            <div
+              v-else-if="data?.lineUserId"
+              class="flex flex-wrap items-center justify-between gap-3 border border-[#00B900]/30 bg-[#00B900]/5 p-3.5"
+            >
+              <div class="flex items-center gap-3 min-w-0">
+                <span class="grid h-9 w-9 shrink-0 place-items-center bg-[#00B900] text-white">
+                  <AppIcon name="check" class="h-5 w-5" />
+                </span>
+                <div class="min-w-0">
+                  <p class="text-xs font-bold text-text">ผูกบัญชี LINE เรียบร้อยแล้ว</p>
+                  <p class="truncate text-[11px] text-text-muted">คุณจะได้รับการแจ้งเตือนงานทันทีเมื่อมีคนมอบหมายงานให้คุณ</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="border border-border bg-surface px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-text-muted hover:border-danger hover:bg-danger/10 hover:text-danger transition"
+                @click="disconnectLine"
+              >
+                ยกเลิกการเชื่อมต่อ
+              </button>
+            </div>
+
+            <div
+              v-else
+              class="flex flex-col items-start justify-between gap-3 border border-border bg-surface-alt/40 p-3.5 sm:flex-row sm:items-center"
+            >
+              <div>
+                <p class="text-xs font-bold text-text">ยังไม่ได้เชื่อมต่อบัญชี LINE</p>
+                <p class="mt-0.5 text-[11px] text-text-muted leading-relaxed">
+                  เชื่อมต่อเพื่อรับการแจ้งเตือนงานใหม่ กำหนดส่ง และการอัปเดตงานในทีม
+                </p>
+              </div>
+              <a
+                href="/api/line/login"
+                class="inline-flex shrink-0 items-center gap-1.5 bg-[#00B900] px-4 py-2 text-xs font-semibold uppercase tracking-wider text-white shadow-xs transition hover:bg-[#009900]"
+              >
+                <AppIcon name="chat" class="h-3.5 w-3.5" />
+                <span>เชื่อมต่อ LINE</span>
+              </a>
+            </div>
+          </div>
+        </section>
+
+        <!-- Account Security & Sign Out -->
+        <section class="border border-border bg-surface p-5 shadow-card">
+          <div class="flex items-center gap-2 border-b border-border pb-3">
+            <span class="grid h-7 w-7 place-items-center bg-info/10 text-info">
+              <AppIcon name="user" class="h-4 w-4" />
+            </span>
+            <div>
+              <h2 class="text-sm font-bold text-text">{{ t('settings.account') }}</h2>
+              <p class="text-[11px] text-text-muted">{{ t('settings.accountDesc') }}</p>
+            </div>
+          </div>
+
+          <div class="mt-3 divide-y divide-border/60">
+            <!-- Email row -->
+            <div class="flex items-center justify-between py-3">
+              <div class="flex items-center gap-3">
+                <span class="grid h-8 w-8 place-items-center bg-surface-alt text-text-muted">
+                  <AppIcon name="mail" class="h-4 w-4" />
+                </span>
+                <div>
+                  <p class="text-xs font-semibold text-text">{{ t('settings.changeEmail') }}</p>
+                  <p class="text-[11px] text-text-muted">{{ data?.email || '—' }}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="border border-border bg-surface px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-text-muted hover:border-primary hover:text-primary hover:bg-surface-alt transition"
+                @click="openEmail"
+              >
+                {{ t('common.edit') }}
+              </button>
+            </div>
+
+            <!-- Password row -->
+            <div class="flex items-center justify-between py-3">
+              <div class="flex items-center gap-3">
+                <span class="grid h-8 w-8 place-items-center bg-surface-alt text-text-muted">
+                  <AppIcon name="link" class="h-4 w-4" />
+                </span>
+                <div>
+                  <p class="text-xs font-semibold text-text">{{ t('settings.changePassword') }}</p>
+                  <p class="text-[11px] text-text-muted">{{ t('settings.changePasswordDesc') }}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="border border-border bg-surface px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-text-muted hover:border-primary hover:text-primary hover:bg-surface-alt transition"
+                @click="openPw"
+              >
+                {{ t('common.edit') }}
+              </button>
+            </div>
+
+            <!-- Sign out row -->
+            <div class="flex items-center justify-between py-3">
+              <div class="flex items-center gap-3">
+                <span class="grid h-8 w-8 place-items-center bg-danger/10 text-danger">
+                  <AppIcon name="logout" class="h-4 w-4" />
+                </span>
+                <div>
+                  <p class="text-xs font-semibold text-danger">{{ t('settings.signOut') }}</p>
+                  <p class="text-[11px] text-text-muted">{{ t('settings.signOutDesc') }}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                :disabled="signingOut"
+                class="border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-danger hover:bg-danger hover:text-white transition disabled:opacity-50"
+                @click="signOut"
+              >
+                {{ t('settings.signOut') }}
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column: Profile Summary & Workspace Stats (1 col) -->
+      <div class="space-y-6 lg:col-span-1">
+        <!-- User Profile Card -->
+        <section class="border border-border bg-surface p-5 shadow-card">
+          <div class="flex items-start justify-between border-b border-border pb-4">
+            <div class="flex items-center gap-3">
               <img
                 v-if="profile.avatar"
                 :src="profile.avatar"
                 alt=""
-                class="-mt-8 h-16 w-16 rounded-2xl object-cover ring-4 ring-surface"
+                class="h-12 w-12 border border-border object-cover"
               />
               <span
                 v-else
-                class="-mt-8 grid h-16 w-16 place-items-center rounded-2xl bg-gradient-to-br from-primary to-primary-hover text-xl font-bold text-primary-fg ring-4 ring-surface"
+                class="grid h-12 w-12 place-items-center bg-primary text-base font-bold text-primary-fg shadow-xs"
               >
                 {{ initials(profile.name) }}
               </span>
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <p class="truncate text-lg font-bold text-text">{{ profile.name || '—' }}</p>
-                </div>
-                <p class="truncate text-sm text-text-muted">{{ profile.email || data?.email }}</p>
-              </div>
-              <NuxtLink
-                to="/profile"
-                class="inline-flex items-center gap-2 rounded-xl border border-border px-4 py-2 text-sm font-medium text-text-muted transition hover:text-text"
-              >
-                <AppIcon name="user" class="h-4 w-4" />
-                {{ t('settings.editProfile') }}
-              </NuxtLink>
-            </div>
-
-            <!-- stats strip -->
-            <div class="mt-5 grid grid-cols-2 gap-4 border-t border-border pt-4">
-              <div class="flex items-center gap-2">
-                <AppIcon name="clock" class="h-4 w-4 text-text-muted" />
-                <div>
-                  <p class="text-xs text-text-muted">{{ t('settings.joinedOn') }}</p>
-                  <p class="text-sm font-medium text-text">{{ formatDate(data?.joined ?? null) }}</p>
-                </div>
-              </div>
-              <div class="flex items-center gap-2">
-                <AppIcon name="building" class="h-4 w-4 text-text-muted" />
-                <div>
-                  <p class="text-xs text-text-muted">{{ t('settings.version') }}</p>
-                  <p class="text-sm font-medium text-text">1.0</p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- Appearance + Language -->
-        <div class="grid gap-4 sm:grid-cols-2">
-          <section class="rounded-2xl border border-border bg-surface p-6 shadow-card">
-            <h2 class="text-lg font-semibold text-text">{{ t('theme.label') }}</h2>
-            <p class="mt-1 text-sm text-text-muted">{{ t('settings.appearanceDesc') }}</p>
-            <div class="mt-4 space-y-2">
-              <button
-                v-for="opt in THEMES"
-                :key="opt.id"
-                type="button"
-                class="flex w-full items-center gap-2.5 rounded-xl border px-4 py-2.5 text-sm font-medium transition"
-                :class="theme === opt.id ? 'border-primary bg-primary/10 text-primary' : 'border-border text-text-muted hover:text-text'"
-                @click="setTheme(opt.id)"
-              >
-                <span
-                  class="h-4 w-4 shrink-0 rounded-md ring-1 ring-border"
-                  :class="opt.isDark ? 'bg-[#0f172a]' : 'bg-white'"
-                />
-                <span class="flex-1 text-left">{{ t(opt.labelKey) }}</span>
-                <AppIcon v-if="theme === opt.id" name="check" class="h-4 w-4" />
-              </button>
-            </div>
-          </section>
-
-          <section class="rounded-2xl border border-border bg-surface p-6 shadow-card">
-            <h2 class="text-lg font-semibold text-text">{{ t('language.label') }}</h2>
-            <p class="mt-1 text-sm text-text-muted">{{ t('settings.languageDesc') }}</p>
-            <div class="mt-4 space-y-2">
-              <button
-                v-for="lc in SUPPORTED_LOCALES"
-                :key="lc"
-                type="button"
-                class="flex w-full items-center justify-between rounded-xl border px-4 py-2.5 text-sm font-medium transition"
-                :class="appLocale === lc ? 'border-primary bg-primary/10 text-primary' : 'border-border text-text-muted hover:text-text'"
-                @click="setPreferredLocale(lc)"
-              >
-                <span class="flex items-center gap-2">
-                  <AppFlag :code="lc" class="h-4 w-6" />
-                  {{ t(`language.${lc}`) }}
-                </span>
-                <AppIcon v-if="appLocale === lc" name="check" class="h-4 w-4" />
-              </button>
-            </div>
-          </section>
-        </div>
-
-        <!-- Integrations (LINE) -->
-        <section class="rounded-2xl border border-border bg-surface p-6 shadow-card">
-          <h2 class="text-lg font-semibold text-text">การแจ้งเตือน LINE</h2>
-          <p class="mt-1 text-sm text-text-muted">รับการแจ้งเตือนงานใหม่ๆ และสรุปงานผ่านแชท LINE</p>
-          
-          <div v-if="pending" class="mt-4 flex h-20 items-center justify-center rounded-xl border border-border bg-surface-alt">
-             <span class="text-sm text-text-muted">กำลังตรวจสอบสถานะ...</span>
-          </div>
-          <div v-else-if="data?.lineUserId" class="mt-4 flex items-center justify-between rounded-xl border border-[#00B900]/20 bg-[#00B900]/5 px-4 py-4">
-            <div class="flex items-center gap-3">
-              <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#00B900] text-white">
-                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-              </div>
               <div class="min-w-0">
-                <p class="truncate text-sm font-semibold text-[#00B900]">เชื่อมต่อบัญชี LINE เรียบร้อยแล้ว</p>
-                <p class="truncate text-xs text-text-muted">คุณจะได้รับการแจ้งเตือนอัตโนมัติเมื่อมีคนมอบหมายงาน</p>
+                <h3 class="truncate text-sm font-bold text-text">{{ profile.name || 'ผู้ใช้งาน' }}</h3>
+                <p class="truncate text-xs text-text-muted">{{ profile.email || data?.email }}</p>
               </div>
             </div>
-            <button type="button" @click="disconnectLine" class="shrink-0 rounded-xl px-3 py-2 text-sm font-medium text-text-muted hover:bg-danger/10 hover:text-danger transition">ยกเลิกเชื่อมต่อ</button>
           </div>
-          <div v-else class="mt-4 flex flex-col items-start sm:flex-row sm:items-center sm:justify-between rounded-xl border border-border bg-surface-alt p-4">
-            <div>
-              <p class="text-sm font-medium text-text">ยังไม่ได้เชื่อมต่อบัญชี LINE</p>
-              <p class="mt-1 text-xs text-text-muted">ผูกบัญชีเพื่อรับการแจ้งเตือนงานและเช็คงานค้างได้ผ่านแชท</p>
+
+          <div class="mt-4 space-y-3 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="text-text-muted">{{ t('settings.joinedOn') }}</span>
+              <span class="font-medium text-text">{{ formatDate(data?.joined ?? null) }}</span>
             </div>
-            <a href="/api/line/login" class="mt-3 sm:mt-0 inline-flex shrink-0 items-center gap-2 rounded-xl bg-[#00B900] px-5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-[#009900]">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-              เชื่อมต่อบัญชี LINE
-            </a>
+            <div class="flex items-center justify-between">
+              <span class="text-text-muted">{{ t('settings.version') }}</span>
+              <span class="border border-border bg-surface-alt px-1.5 py-0.2 text-[10px] font-bold text-text">v1.0</span>
+            </div>
           </div>
+
+          <NuxtLink
+            to="/profile"
+            class="mt-4 flex w-full items-center justify-center gap-1.5 border border-border bg-surface-alt/60 py-2 text-xs font-semibold uppercase tracking-wider text-text transition hover:bg-surface-alt hover:text-primary"
+          >
+            <AppIcon name="user" class="h-3.5 w-3.5" />
+            <span>{{ t('settings.editProfile') }}</span>
+          </NuxtLink>
         </section>
 
-        <!-- Account -->
-        <section class="rounded-2xl border border-border bg-surface p-6 shadow-card">
-          <h2 class="text-lg font-semibold text-text">{{ t('settings.account') }}</h2>
-          <div class="mt-4 divide-y divide-border">
-            <button
-              type="button"
-              class="flex w-full items-center gap-3 py-3 text-left transition hover:opacity-80"
-              @click="openEmail"
-            >
-              <span class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-info/10 text-info">
-                <AppIcon name="mail" class="h-4 w-4" />
-              </span>
-              <div class="min-w-0 flex-1">
-                <p class="text-sm font-medium text-text">{{ t('settings.changeEmail') }}</p>
-                <p class="truncate text-xs text-text-muted">{{ data?.email || t('settings.changeEmailDesc') }}</p>
-              </div>
-              <AppIcon name="chevron-right" class="h-4 w-4 shrink-0 text-text-muted" />
-            </button>
-            <button
-              type="button"
-              class="flex w-full items-center gap-3 py-3 text-left transition hover:opacity-80"
-              @click="openPw"
-            >
-              <span class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-                <AppIcon name="link" class="h-4 w-4" />
-              </span>
-              <div class="min-w-0 flex-1">
-                <p class="text-sm font-medium text-text">{{ t('settings.changePassword') }}</p>
-                <p class="text-xs text-text-muted">{{ t('settings.changePasswordDesc') }}</p>
-              </div>
-              <AppIcon name="chevron-right" class="h-4 w-4 shrink-0 text-text-muted" />
-            </button>
-            <button
-              type="button"
-              :disabled="signingOut"
-              class="flex w-full items-center gap-3 py-3 text-left transition hover:opacity-80 disabled:opacity-60"
-              @click="signOut"
-            >
-              <span class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-danger/10 text-danger">
-                <AppIcon name="logout" class="h-4 w-4" />
-              </span>
-              <div class="min-w-0 flex-1">
-                <p class="text-sm font-medium text-danger">{{ t('settings.signOut') }}</p>
-                <p class="text-xs text-text-muted">{{ t('settings.signOutDesc') }}</p>
-              </div>
-            </button>
+        <!-- Workspace Summary Strip -->
+        <section class="border border-border bg-surface p-5 shadow-card">
+          <div class="flex items-center gap-2 border-b border-border pb-3">
+            <span class="grid h-7 w-7 place-items-center bg-surface-alt text-text-muted">
+              <AppIcon name="workspace" class="h-4 w-4" />
+            </span>
+            <h2 class="text-sm font-bold text-text">{{ t('settings.teamInfo') }}</h2>
           </div>
-        </section>
 
-        <!-- Team info -->
-        <section class="rounded-2xl border border-border bg-surface p-6 shadow-card">
-          <h2 class="text-lg font-semibold text-text">{{ t('settings.teamInfo') }}</h2>
-          <div class="mt-4 grid grid-cols-3 gap-4">
-            <div>
-              <p class="text-2xl font-bold text-text">{{ teamTotals.teams }}</p>
-              <p class="text-xs text-text-muted">{{ t('settings.teamsTotal') }}</p>
+          <div class="mt-4 grid grid-cols-3 gap-2 text-center">
+            <div class="border border-border bg-surface-alt/30 p-2.5">
+              <p class="text-lg font-bold text-text">{{ teamTotals.teams }}</p>
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">{{ t('settings.teamsTotal') }}</p>
             </div>
-            <div>
-              <p class="text-2xl font-bold text-text">{{ teamTotals.members }}</p>
-              <p class="text-xs text-text-muted">{{ t('settings.membersTotal') }}</p>
+            <div class="border border-border bg-surface-alt/30 p-2.5">
+              <p class="text-lg font-bold text-text">{{ teamTotals.members }}</p>
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">{{ t('settings.membersTotal') }}</p>
             </div>
-            <div>
-              <p class="text-2xl font-bold text-text">{{ teamTotals.projects }}</p>
-              <p class="text-xs text-text-muted">{{ t('settings.projectsTotal') }}</p>
+            <div class="border border-border bg-surface-alt/30 p-2.5">
+              <p class="text-lg font-bold text-text">{{ teamTotals.projects }}</p>
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">{{ t('settings.projectsTotal') }}</p>
             </div>
           </div>
         </section>
       </div>
     </div>
 
-    <!-- Change-email modal -->
-    <Teleport to="body">
-      <div v-if="showEmail" class="fixed inset-0 z-50 flex items-center justify-center p-4">
-        <div class="absolute inset-0 bg-text/50 backdrop-blur-sm" @click="showEmail = false" />
-        <div class="relative w-full max-w-sm rounded-2xl bg-surface p-6 shadow-modal">
-          <div class="flex items-start justify-between gap-4">
-            <h2 class="text-lg font-bold text-text">{{ t('settings.changeEmail') }}</h2>
-            <button type="button" class="rounded-lg p-1 text-text-muted transition hover:bg-surface-alt hover:text-text" @click="showEmail = false">
-              <AppIcon name="x" class="h-5 w-5" />
-            </button>
+    <!-- Change Email Modal -->
+    <AppModal :show="showEmail" max-width="max-w-md" @close="showEmail = false">
+      <div>
+        <div class="flex items-center justify-between border-b border-border pb-3">
+          <div class="flex items-center gap-2">
+            <span class="grid h-8 w-8 place-items-center bg-primary text-primary-fg shadow-xs">
+              <AppIcon name="mail" class="h-4 w-4" />
+            </span>
+            <h2 class="text-base font-bold text-text">{{ t('settings.changeEmail') }}</h2>
+          </div>
+          <button type="button" class="p-1 text-text-muted hover:text-text" @click="showEmail = false">
+            <AppIcon name="x" class="h-4 w-4" />
+          </button>
+        </div>
+
+        <template v-if="emailOk">
+          <div class="mt-4 border border-success/30 bg-success/10 p-3 text-xs text-success flex items-start gap-2">
+            <AppIcon name="check" class="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{{ t('settings.emailChangeSent') }}</span>
+          </div>
+          <button
+            type="button"
+            class="mt-4 w-full bg-primary py-2 text-xs font-semibold uppercase tracking-wider text-primary-fg shadow-xs transition hover:bg-primary-hover"
+            @click="showEmail = false"
+          >
+            {{ t('common.close') }}
+          </button>
+        </template>
+
+        <form v-else class="mt-4 space-y-3.5" @submit.prevent="saveEmail">
+          <div>
+            <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text-muted">
+              {{ t('settings.currentEmail') }}
+            </label>
+            <p class="border border-border bg-surface-alt px-3 py-2 text-xs font-medium text-text">
+              {{ data?.email || '—' }}
+            </p>
           </div>
 
-          <template v-if="emailOk">
-            <p class="mt-5 flex items-start gap-2 rounded-xl bg-success/10 p-3 text-sm text-success">
-              <AppIcon name="check" class="mt-0.5 h-4 w-4 shrink-0" />{{ t('settings.emailChangeSent') }}
-            </p>
-            <button
-              type="button"
-              class="mt-4 w-full rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover"
-              @click="showEmail = false"
-            >
-              {{ t('common.close') }}
-            </button>
-          </template>
-          <form v-else class="mt-5 flex flex-col gap-3" @submit.prevent="saveEmail">
-            <p class="text-xs text-text-muted">{{ t('settings.currentEmail') }}: <span class="font-medium text-text">{{ data?.email || '—' }}</span></p>
+          <div>
+            <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
+              {{ t('settings.newEmail') }} <span class="text-danger">*</span>
+            </label>
             <input
               v-model="newEmail"
               type="email"
               autocomplete="email"
               :placeholder="t('settings.newEmail')"
-              class="w-full rounded-xl border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+              class="h-9 w-full border border-border bg-surface px-3 text-xs text-text placeholder:text-text-muted/60 focus:border-primary focus:outline-hidden"
             />
-            <p v-if="emailErr" class="text-sm text-danger">{{ emailErr }}</p>
+          </div>
+
+          <p v-if="emailErr" class="border border-danger/30 bg-danger/10 p-2 text-xs text-danger">
+            {{ emailErr }}
+          </p>
+
+          <div class="flex items-center justify-end gap-2 border-t border-border pt-3">
+            <button
+              type="button"
+              class="border border-border bg-surface px-4 py-2 text-xs font-semibold uppercase tracking-wider text-text-muted hover:bg-surface-alt hover:text-text"
+              @click="showEmail = false"
+            >
+              {{ t('common.cancel') }}
+            </button>
             <button
               type="submit"
-              :disabled="savingEmail"
-              class="mt-1 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover disabled:opacity-60"
+              :disabled="savingEmail || !newEmail.trim()"
+              class="bg-primary px-4 py-2 text-xs font-semibold uppercase tracking-wider text-primary-fg shadow-xs transition hover:bg-primary-hover disabled:opacity-50"
             >
               {{ savingEmail ? t('common.loading') : t('settings.updateEmail') }}
             </button>
-          </form>
-        </div>
+          </div>
+        </form>
       </div>
-    </Teleport>
+    </AppModal>
 
-    <!-- Change-password modal -->
-    <Teleport to="body">
-      <div v-if="showPw" class="fixed inset-0 z-50 flex items-center justify-center p-4">
-        <div class="absolute inset-0 bg-text/50 backdrop-blur-sm" @click="showPw = false" />
-        <div class="relative w-full max-w-sm rounded-2xl bg-surface p-6 shadow-modal">
-          <div class="flex items-start justify-between gap-4">
-            <h2 class="text-lg font-bold text-text">{{ t('settings.changePassword') }}</h2>
-            <button type="button" class="rounded-lg p-1 text-text-muted transition hover:bg-surface-alt hover:text-text" @click="showPw = false">
-              <AppIcon name="x" class="h-5 w-5" />
-            </button>
+    <!-- Change Password Modal -->
+    <AppModal :show="showPw" max-width="max-w-md" @close="showPw = false">
+      <div>
+        <div class="flex items-center justify-between border-b border-border pb-3">
+          <div class="flex items-center gap-2">
+            <span class="grid h-8 w-8 place-items-center bg-primary text-primary-fg shadow-xs">
+              <AppIcon name="link" class="h-4 w-4" />
+            </span>
+            <h2 class="text-base font-bold text-text">{{ t('settings.changePassword') }}</h2>
+          </div>
+          <button type="button" class="p-1 text-text-muted hover:text-text" @click="showPw = false">
+            <AppIcon name="x" class="h-4 w-4" />
+          </button>
+        </div>
+
+        <template v-if="pwOk">
+          <div class="mt-4 border border-success/30 bg-success/10 p-3 text-xs text-success flex items-center gap-2">
+            <AppIcon name="check" class="h-4 w-4" />
+            <span>{{ t('settings.passwordChanged') }}</span>
+          </div>
+        </template>
+
+        <form v-else class="mt-4 space-y-3.5" @submit.prevent="savePassword">
+          <div>
+            <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
+              {{ t('settings.newPassword') }} <span class="text-danger">*</span>
+            </label>
+            <input
+              v-model="pw"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="t('settings.newPassword')"
+              class="h-9 w-full border bg-surface px-3 text-xs text-text placeholder:text-text-muted/60 focus:outline-hidden"
+              :class="pwShort ? 'border-danger focus:border-danger' : 'border-border focus:border-primary'"
+            />
+            <p v-if="pwShort" class="mt-1 text-[11px] text-danger">{{ t('settings.pwTooShort') }}</p>
           </div>
 
-          <template v-if="pwOk">
-            <p class="mt-5 flex items-center gap-2 rounded-xl bg-success/10 p-3 text-sm text-success">
-              <AppIcon name="check" class="h-4 w-4" />{{ t('settings.passwordChanged') }}
-            </p>
-          </template>
-          <form v-else class="mt-5 flex flex-col gap-3" @submit.prevent="savePassword">
-            <div>
-              <input
-                v-model="pw"
-                type="password"
-                autocomplete="new-password"
-                :placeholder="t('settings.newPassword')"
-                class="w-full rounded-xl border bg-surface px-3.5 py-2.5 text-sm text-text focus:outline-none focus:ring-2"
-                :class="pwShort ? 'border-danger focus:border-danger focus:ring-danger/20' : 'border-border focus:border-primary focus:ring-primary/20'"
-              />
-              <p v-if="pwShort" class="mt-1 text-xs text-danger">{{ t('settings.pwTooShort') }}</p>
-            </div>
-            <div>
-              <input
-                v-model="pw2"
-                type="password"
-                autocomplete="new-password"
-                :placeholder="t('settings.confirmNewPassword')"
-                class="w-full rounded-xl border bg-surface px-3.5 py-2.5 text-sm text-text focus:outline-none focus:ring-2"
-                :class="pwMismatch ? 'border-danger focus:border-danger focus:ring-danger/20' : 'border-border focus:border-primary focus:ring-primary/20'"
-              />
-              <p v-if="pwMismatch" class="mt-1 text-xs text-danger">{{ t('validation.passwordMismatch') }}</p>
-            </div>
-            <p v-if="pwErr" class="text-sm text-danger">{{ pwErr }}</p>
+          <div>
+            <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
+              {{ t('settings.confirmNewPassword') }} <span class="text-danger">*</span>
+            </label>
+            <input
+              v-model="pw2"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="t('settings.confirmNewPassword')"
+              class="h-9 w-full border bg-surface px-3 text-xs text-text placeholder:text-text-muted/60 focus:outline-hidden"
+              :class="pwMismatch ? 'border-danger focus:border-danger' : 'border-border focus:border-primary'"
+            />
+            <p v-if="pwMismatch" class="mt-1 text-[11px] text-danger">{{ t('validation.passwordMismatch') }}</p>
+          </div>
+
+          <p v-if="pwErr" class="border border-danger/30 bg-danger/10 p-2 text-xs text-danger">
+            {{ pwErr }}
+          </p>
+
+          <div class="flex items-center justify-end gap-2 border-t border-border pt-3">
+            <button
+              type="button"
+              class="border border-border bg-surface px-4 py-2 text-xs font-semibold uppercase tracking-wider text-text-muted hover:bg-surface-alt hover:text-text"
+              @click="showPw = false"
+            >
+              {{ t('common.cancel') }}
+            </button>
             <button
               type="submit"
               :disabled="savingPw || !pwValid"
-              class="mt-1 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover disabled:opacity-60"
+              class="bg-primary px-4 py-2 text-xs font-semibold uppercase tracking-wider text-primary-fg shadow-xs transition hover:bg-primary-hover disabled:opacity-50"
             >
               {{ savingPw ? t('common.loading') : t('settings.updatePassword') }}
             </button>
-          </form>
-        </div>
+          </div>
+        </form>
       </div>
-    </Teleport>
+    </AppModal>
   </div>
 </template>

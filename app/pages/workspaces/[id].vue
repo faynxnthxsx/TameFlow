@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { resolveCapabilities, ROLE_BADGE_CLASSES } from '~/utils/permissions'
 import type { WorkspaceRole } from '~/utils/permissions'
-import { formatDate as _formatDate, calcPct } from '~/utils/dates'
+import { formatDate as _formatDate, initials } from '~/utils/dates'
 
 const route = useRoute()
 const { t, locale } = useI18n()
 const supabase = useSupabaseClient()
+const toast = useToast()
+const taskModal = useTaskModal()
 
 const workspaceId = route.params.id as string
 
@@ -19,8 +21,7 @@ const { data, pending, error, refresh } = await useAsyncData(
       linksRes,
       roleRes,
       authRes,
-      taskCountRes,
-      doneCountRes
+      tasksRes
     ] = await Promise.all([
       supabase
         .from('workspaces')
@@ -36,42 +37,81 @@ const { data, pending, error, refresh } = await useAsyncData(
         .from('projects')
         .select('id, name, description, created_at')
         .eq('workspace_id', workspaceId)
-        .order('created_at', { ascending: true }),
-      // Shareable invite links (managers only; RLS returns [] for others).
+        .order('created_at', { ascending: false }),
       supabase
         .from('invite_links')
         .select('id, token, role, created_at')
         .eq('workspace_id', workspaceId)
         .order('created_at', { ascending: false }),
-      // My role from the JWT (auth.uid()) — reliable even when the reactive
-      // useSupabaseUser() ref hasn't populated yet.
       supabase.rpc('workspace_role', { ws_id: workspaceId }),
-      // The authenticated user id straight from the session, for the (You)
-      // marker — again independent of the reactive user ref.
       supabase.auth.getUser(),
-      // Task totals power the hero stats strip; head:true skips the row bodies.
       supabase
         .from('tasks')
-        .select('id', { count: 'exact', head: true })
-        .eq('workspace_id', workspaceId),
-      supabase
-        .from('tasks')
-        .select('id', { count: 'exact', head: true })
+        .select('id, project_id, title, status, priority, due_date')
         .eq('workspace_id', workspaceId)
-        .eq('status', 'done')
+        .order('created_at', { ascending: false })
     ])
     if (wsRes.error) throw wsRes.error
     if (membersRes.error) throw membersRes.error
     if (projectsRes.error) throw projectsRes.error
     if (roleRes.error) throw roleRes.error
-    // Invite links are visible only to managers; non-managers get an empty list
-    // from RLS rather than an error, so a failure here shouldn't break the page.
-    const taskCount = taskCountRes.count ?? 0
-    const doneCount = doneCountRes.count ?? 0
+
+    const allTasks = tasksRes.data ?? []
+    const taskCount = allTasks.length
+    const doneCount = allTasks.filter((tk) => tk.status === 'done').length
+
+    const byProject = new Map<
+      string,
+      {
+        total: number
+        todo: number
+        inProgress: number
+        done: number
+        previewTasks: typeof allTasks
+      }
+    >()
+    for (const tk of allTasks) {
+      const c = byProject.get(tk.project_id) ?? {
+        total: 0,
+        todo: 0,
+        inProgress: 0,
+        done: 0,
+        previewTasks: []
+      }
+      c.total++
+      if (tk.status === 'done') c.done++
+      else if (tk.status === 'in_progress') c.inProgress++
+      else c.todo++
+      if (c.previewTasks.length < 3) {
+        c.previewTasks.push(tk)
+      }
+      byProject.set(tk.project_id, c)
+    }
+
+    const projectsWithStats = (projectsRes.data ?? []).map((p) => {
+      const c = byProject.get(p.id) ?? {
+        total: 0,
+        todo: 0,
+        inProgress: 0,
+        done: 0,
+        previewTasks: []
+      }
+      const pct = c.total ? Math.round((c.done / c.total) * 100) : 0
+      return {
+        ...p,
+        total: c.total,
+        todo: c.todo,
+        inProgress: c.inProgress,
+        done: c.done,
+        pct,
+        previewTasks: c.previewTasks
+      }
+    })
+
     return {
       workspace: wsRes.data,
-      members: membersRes.data,
-      projects: projectsRes.data,
+      members: membersRes.data ?? [],
+      projects: projectsWithStats,
       links: linksRes.data ?? [],
       myRole: (roleRes.data ?? null) as WorkspaceRole | null,
       myUserId: authRes.data.user?.id ?? null,
@@ -83,11 +123,69 @@ const { data, pending, error, refresh } = await useAsyncData(
   { lazy: true }
 )
 
+watch(taskModal.refreshTrigger, () => refresh())
+
 const capabilities = computed(() =>
   data.value?.myRole ? resolveCapabilities(data.value.myRole) : null
 )
 
-// --- create project ---
+const projectSearch = ref('')
+const statusFilter = ref<'all' | 'active' | 'done'>('all')
+
+const filteredProjects = computed(() => {
+  let list = data.value?.projects ?? []
+  if (statusFilter.value === 'active') {
+    list = list.filter((p) => p.total === 0 || p.done < p.total)
+  } else if (statusFilter.value === 'done') {
+    list = list.filter((p) => p.total > 0 && p.done === p.total)
+  }
+  const q = projectSearch.value.trim().toLowerCase()
+  if (!q) return list
+  return list.filter(
+    (p) =>
+      p.name.toLowerCase().includes(q) ||
+      (p.description ?? '').toLowerCase().includes(q)
+  )
+})
+
+// --- Members & Invite Modal ---
+const showMembersModal = ref(false)
+const membersModalTab = ref<'members' | 'invites'>('members')
+
+function openMembersModal(tab: 'members' | 'invites' = 'members') {
+  membersModalTab.value = tab
+  showMembersModal.value = true
+}
+
+// --- Edit Workspace Name Modal ---
+const showEditWsModal = ref(false)
+const editWsName = ref('')
+const savingWs = ref(false)
+
+function openEditWsModal() {
+  editWsName.value = data.value?.workspace.name ?? ''
+  showEditWsModal.value = true
+}
+
+async function saveWorkspaceName() {
+  const name = editWsName.value.trim()
+  if (!name) return
+  savingWs.value = true
+  const { error: updateErr } = await supabase
+    .from('workspaces')
+    .update({ name })
+    .eq('id', workspaceId)
+  savingWs.value = false
+  if (updateErr) {
+    toast.error(t('error.generic'))
+    return
+  }
+  showEditWsModal.value = false
+  toast.success('บันทึกชื่อทีมสำเร็จ')
+  await refresh()
+}
+
+// --- Create Project Modal ---
 const showProjectForm = ref(false)
 const projectName = ref('')
 const projectDescription = ref('')
@@ -129,42 +227,21 @@ async function createProject() {
     return
   }
   cancelProjectForm()
+  toast.success('สร้างโปรเจกต์สำเร็จ')
   await refresh()
   await navigateTo(`/projects/${created.id}`)
 }
 
-// --- invite links (Discord-style shareable links) ---
+// --- Invite Links ---
 const INVITABLE_ROLES = ['admin', 'member', 'viewer'] as const
-const showInviteForm = ref(false)
 const linkRole = ref<(typeof INVITABLE_ROLES)[number]>('member')
 const creatingLink = ref(false)
 const linkError = ref('')
-// Token whose "copy" button was just pressed (per-link feedback).
 const copiedToken = ref<string | null>(null)
 
-// useRequestURL() gives the correct origin on both server and client, so the
-// rendered link URLs stay hydration-stable.
 const siteOrigin = useRequestURL().origin
 function linkUrl(token: string) {
   return `${siteOrigin}/join/${token}`
-}
-function linkMessage(token: string) {
-  return t('invite.linkShareMessage', {
-    workspace: data.value?.workspace.name ?? '',
-    url: linkUrl(token)
-  })
-}
-
-function openInviteForm() {
-  showInviteForm.value = true
-  linkError.value = ''
-  linkRole.value = 'member'
-}
-
-function cancelInviteForm() {
-  showInviteForm.value = false
-  linkError.value = ''
-  copiedToken.value = null
 }
 
 async function createLink() {
@@ -180,6 +257,7 @@ async function createLink() {
     linkError.value = t('error.generic')
     return
   }
+  toast.success('สร้างลิงก์เชิญสำเร็จ')
   await refresh()
 }
 
@@ -187,11 +265,12 @@ async function copyLink(token: string) {
   try {
     await navigator.clipboard.writeText(linkUrl(token))
     copiedToken.value = token
+    toast.success(t('invite.copied'))
     setTimeout(() => {
       if (copiedToken.value === token) copiedToken.value = null
     }, 2000)
   } catch {
-    // Clipboard may be blocked; the URL is still selectable in the UI.
+    // Clipboard may be blocked
   }
 }
 
@@ -200,446 +279,542 @@ async function deleteLink(id: string) {
   if (!deleteError) await refresh()
 }
 
-// Social share targets for a given link (opened in a new tab). IG has no web
-// link-share, so it's covered by "copy link" which pastes anywhere.
-function shareTargets(token: string) {
-  const u = encodeURIComponent(linkUrl(token))
-  const txt = encodeURIComponent(linkMessage(token))
-  return [
-    { key: 'Facebook', color: '#1877F2', href: `https://www.facebook.com/sharer/sharer.php?u=${u}` },
-    { key: 'X', color: '#000000', href: `https://twitter.com/intent/tweet?text=${txt}` },
-    { key: 'LINE', color: '#06C755', href: `https://social-plugins.line.me/lineit/share?url=${u}` },
-    { key: 'WhatsApp', color: '#25D366', href: `https://wa.me/?text=${txt}` }
-  ]
-}
-
 const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl">
-    <p v-if="pending" class="text-text-muted">{{ t('common.loading') }}</p>
+  <div class="mx-auto max-w-6xl">
+    <p v-if="pending && !data" class="py-12 text-center text-sm text-text-muted">{{ t('common.loading') }}</p>
 
     <template v-else-if="error || !data">
-      <p class="rounded-2xl border border-border bg-surface p-8 text-center text-text-muted">
-        {{ t('error.notFound') }}
-      </p>
-      <NuxtLink to="/workspaces" class="mt-4 block text-center text-sm font-medium text-primary hover:underline">
-        {{ t('common.back') }}
-      </NuxtLink>
+      <div class="border border-border bg-surface p-8 text-center shadow-card">
+        <p class="text-sm text-text-muted">{{ t('error.notFound') }}</p>
+        <NuxtLink to="/workspaces" class="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline">
+          <AppIcon name="chevron-left" class="h-3.5 w-3.5" />
+          {{ t('common.back') }}
+        </NuxtLink>
+      </div>
     </template>
 
     <template v-else>
-      <NuxtLink
-        to="/workspaces"
-        class="inline-flex items-center gap-1.5 text-sm font-medium text-text-muted transition hover:text-text"
-      >
-        <AppIcon name="chevron-left" class="h-4 w-4" />
-        {{ t('nav.workspaces') }}
-      </NuxtLink>
+      <!-- ===================================================== -->
+      <!-- COMPACT WORKSPACE HEADER (Focus on Projects & Tasks)  -->
+      <!-- ===================================================== -->
+      <div class="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+        <div class="flex items-center gap-3.5 min-w-0">
+          <span class="grid h-11 w-11 shrink-0 place-items-center bg-primary/10 text-base font-bold text-primary">
+            {{ initials(data.workspace.name) }}
+          </span>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 text-xs text-text-muted">
+              <NuxtLink
+                to="/workspaces"
+                class="inline-flex items-center gap-1 font-medium transition hover:text-primary"
+              >
+                <AppIcon name="chevron-left" class="h-3.5 w-3.5" />
+                {{ t('nav.workspaces') }}
+              </NuxtLink>
+              <span>·</span>
+              <span>{{ data.projects.length }} {{ t('workspace.projects') }}</span>
+              <span>·</span>
+              <span>เสร็จสิ้น {{ data.doneCount }}/{{ data.taskCount }} {{ t('workspace.tasks') }} ({{ data.progress }}%)</span>
+            </div>
 
-      <!-- Hero — solid blue band -->
-      <div class="mt-3 overflow-hidden rounded-2xl border border-border bg-surface shadow-card">
-        <div class="h-20 bg-primary sm:h-24" />
-        <div class="px-6 pb-6 pt-4">
-          <div class="flex flex-wrap items-center gap-4">
-            <span
-              class="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-primary text-xl font-bold text-primary-fg shadow-sm ring-4 ring-surface"
-            >
-              {{ initials(data.workspace.name) }}
-            </span>
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2.5">
-                <h1 class="truncate text-2xl font-bold text-text">{{ data.workspace.name }}</h1>
-                <span
-                  v-if="data.myRole"
-                  class="shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium"
-                  :class="ROLE_BADGE_CLASSES[data.myRole]"
-                >
-                  {{ t(`role.${data.myRole}`) }}
-                </span>
-              </div>
-              <p class="mt-1 text-sm text-text-muted">
-                {{ t('workspace.createdAt') }} {{ formatDate(data.workspace.created_at) }}
-              </p>
-            </div>
-          </div>
-
-          <!-- Stats strip -->
-          <div class="mt-6 grid grid-cols-2 gap-4 border-t border-border pt-5 sm:grid-cols-4">
-            <div class="flex flex-col gap-0.5">
-              <span class="flex items-center gap-1.5 text-lg font-bold text-text">
-                <AppIcon name="members" class="h-4 w-4 text-text-muted" />{{ data.members.length }}
+            <div class="mt-0.5 flex flex-wrap items-center gap-2">
+              <h1 class="truncate text-xl font-bold text-text sm:text-2xl">{{ data.workspace.name }}</h1>
+              <span
+                v-if="data.myRole"
+                class="shrink-0 border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider"
+                :class="ROLE_BADGE_CLASSES[data.myRole]"
+              >
+                {{ t(`role.${data.myRole}`) }}
               </span>
-              <span class="text-xs text-text-muted">{{ t('workspace.members') }}</span>
-            </div>
-            <div class="flex flex-col gap-0.5">
-              <span class="flex items-center gap-1.5 text-lg font-bold text-text">
-                <AppIcon name="projects" class="h-4 w-4 text-text-muted" />{{ data.projects.length }}
-              </span>
-              <span class="text-xs text-text-muted">{{ t('workspace.projects') }}</span>
-            </div>
-            <div class="flex flex-col gap-0.5">
-              <span class="flex items-center gap-1.5 text-lg font-bold text-text">
-                <AppIcon name="tasks" class="h-4 w-4 text-text-muted" />{{ data.taskCount }}
-              </span>
-              <span class="text-xs text-text-muted">{{ t('workspace.tasks') }}</span>
-            </div>
-            <div class="flex flex-col gap-0.5">
-              <span class="flex items-center gap-1.5 text-lg font-bold text-text">
-                <span
-                  class="h-4 w-4 rounded-full"
-                  :style="{ background: `conic-gradient(var(--tf-color-primary) ${data.progress}%, var(--tf-color-border) 0)` }"
-                />{{ data.progress }}%
-              </span>
-              <span class="text-xs text-text-muted">{{ t('workspace.progress') }}</span>
+              <button
+                v-if="data.myRole === 'owner' || data.myRole === 'admin'"
+                type="button"
+                class="p-1 text-text-muted transition hover:text-primary"
+                title="แก้ไขชื่อทีม"
+                @click="openEditWsModal"
+              >
+                <AppIcon name="settings" class="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
         </div>
+
+        <!-- Right Actions: Members Modal Button + Create Project Button -->
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- Members Button (Opens Modal with Member Avatar Preview) -->
+          <button
+            type="button"
+            class="inline-flex h-9 items-center gap-2 border border-border bg-surface px-3 text-xs font-semibold text-text shadow-xs transition hover:border-primary/50 hover:bg-surface-alt"
+            @click="openMembersModal('members')"
+          >
+            <div class="flex -space-x-1.5 overflow-hidden">
+              <AppAvatar
+                v-for="m in data.members.slice(0, 3)"
+                :key="m.user_id"
+                :src="m.profile?.avatar_url"
+                :name="m.profile?.display_name"
+                size="h-5 w-5"
+                class="ring-1 ring-surface"
+              />
+            </div>
+            <span>{{ t('workspace.members') }} ({{ data.members.length }})</span>
+          </button>
+
+          <!-- Quick Invite Button (Managers) -->
+          <button
+            v-if="capabilities?.manageMembers"
+            type="button"
+            class="inline-flex h-9 items-center gap-1.5 border border-border bg-surface px-3 text-xs font-semibold text-text shadow-xs transition hover:border-primary/50 hover:bg-surface-alt"
+            @click="openMembersModal('invites')"
+          >
+            <AppIcon name="user-plus" class="h-3.5 w-3.5 text-primary" />
+            <span>{{ t('invite.send') }}</span>
+          </button>
+
+          <!-- Create Project Button -->
+          <button
+            v-if="capabilities?.manageProjects"
+            type="button"
+            class="inline-flex h-9 items-center gap-1.5 bg-primary px-3.5 text-xs font-semibold text-primary-fg shadow-xs transition hover:bg-primary-hover"
+            @click="openProjectForm"
+          >
+            <AppIcon name="plus" class="h-3.5 w-3.5" />
+            <span>{{ t('project.create') }}</span>
+          </button>
+        </div>
       </div>
 
-      <!-- Projects -->
-      <div class="mt-8 flex items-center justify-between">
-        <h2 class="text-lg font-semibold text-text">
-          {{ t('project.sectionTitle') }}
-          <span class="ml-1 text-text-muted">({{ data.projects.length }})</span>
-        </h2>
+      <!-- ===================================================== -->
+      <!-- PROJECTS & TASKS FILTER BAR                           -->
+      <!-- ===================================================== -->
+      <div class="mt-4 flex flex-wrap items-center justify-between gap-3 border border-border bg-surface p-2.5 shadow-card">
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            class="px-3 py-1.5 text-xs font-semibold transition"
+            :class="statusFilter === 'all' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:bg-surface-alt hover:text-text'"
+            @click="statusFilter = 'all'"
+          >
+            โปรเจกต์ทั้งหมด ({{ data.projects.length }})
+          </button>
+          <button
+            type="button"
+            class="px-3 py-1.5 text-xs font-semibold transition"
+            :class="statusFilter === 'active' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:bg-surface-alt hover:text-text'"
+            @click="statusFilter = 'active'"
+          >
+            กำลังดำเนินการ ({{ data.projects.filter(p => p.total === 0 || p.done < p.total).length }})
+          </button>
+          <button
+            type="button"
+            class="px-3 py-1.5 text-xs font-semibold transition"
+            :class="statusFilter === 'done' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:bg-surface-alt hover:text-text'"
+            @click="statusFilter = 'done'"
+          >
+            เสร็จสิ้น ({{ data.projects.filter(p => p.total > 0 && p.done === p.total).length }})
+          </button>
+        </div>
+
+        <div class="relative w-full sm:w-64">
+          <AppIcon name="search" class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
+          <input
+            v-model="projectSearch"
+            type="text"
+            :placeholder="t('project.searchPlaceholder')"
+            class="h-8 w-full border border-border bg-surface pl-8 pr-7 text-xs text-text placeholder:text-text-muted/60 focus:border-primary focus:outline-hidden"
+          />
+          <button
+            v-if="projectSearch"
+            type="button"
+            class="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-text"
+            @click="projectSearch = ''"
+          >
+            <AppIcon name="x" class="h-3 w-3" />
+          </button>
+        </div>
+      </div>
+
+      <!-- ===================================================== -->
+      <!-- PROJECTS & TASKS WORKSPACE HUB                        -->
+      <!-- ===================================================== -->
+      <div
+        v-if="filteredProjects.length === 0"
+        class="mt-4 border border-dashed border-border bg-surface/50 p-12 text-center text-text-muted"
+      >
+        <AppIcon name="projects" class="mx-auto mb-2 h-8 w-8 text-text-muted/40" />
+        <p class="font-semibold text-text">
+          {{ data.projects.length === 0 ? t('project.empty') : t('project.emptyFiltered') }}
+        </p>
         <button
-          v-if="capabilities?.manageProjects"
+          v-if="data.projects.length === 0 && capabilities?.manageProjects"
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover"
+          class="mt-3 inline-flex items-center gap-1.5 bg-primary px-4 py-2 text-xs font-semibold text-primary-fg"
           @click="openProjectForm"
         >
-          <AppIcon name="plus" class="h-4 w-4" />
+          <AppIcon name="plus" class="h-3.5 w-3.5" />
           {{ t('project.create') }}
         </button>
       </div>
 
-      <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <NuxtLink
-          v-for="project in data.projects"
+      <div v-else class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div
+          v-for="project in filteredProjects"
           :key="project.id"
-          :to="`/projects/${project.id}`"
-          class="group flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4 shadow-card transition hover:-translate-y-0.5 hover:border-primary hover:shadow-md"
+          class="flex flex-col justify-between border border-border bg-surface p-4 shadow-card transition hover:border-primary/50"
         >
-          <div class="flex items-center gap-3">
-            <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
-              <AppIcon name="projects" class="h-5 w-5" />
-            </span>
-            <p class="min-w-0 flex-1 truncate font-semibold text-text">{{ project.name }}</p>
-            <AppIcon
-              name="chevron-right"
-              class="h-4 w-4 shrink-0 text-text-muted transition group-hover:translate-x-0.5 group-hover:text-primary"
-            />
-          </div>
-          <p v-if="project.description" class="line-clamp-2 text-sm text-text-muted">
-            {{ project.description }}
-          </p>
-          <p class="mt-auto text-xs text-text-muted">
-            {{ t('workspace.createdAt') }} {{ formatDate(project.created_at) }}
-          </p>
-        </NuxtLink>
-
-        <!-- Empty state -->
-        <p
-          v-if="data.projects.length === 0"
-          class="rounded-2xl border border-dashed border-border p-8 text-center text-text-muted sm:col-span-2"
-        >
-          {{ t('project.empty') }}
-        </p>
-      </div>
-
-      <!-- Members -->
-      <h2 class="mt-8 text-lg font-semibold text-text">
-        {{ t('workspace.members') }}
-        <span class="ml-1 text-text-muted">({{ data.members.length }})</span>
-      </h2>
-
-      <ul class="mt-4 divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface shadow-card">
-        <li
-          v-for="member in data.members"
-          :key="member.user_id"
-          class="flex items-center justify-between p-4 transition hover:bg-surface-alt/50"
-        >
-          <div class="flex min-w-0 items-center gap-3">
-            <AppAvatar
-              :src="member.profile?.avatar_url"
-              :name="member.profile?.display_name"
-              size="h-10 w-10"
-              class="ring-2 ring-surface"
-            />
-            <div class="min-w-0">
-              <p class="truncate font-medium text-text">
-                {{ member.profile?.display_name ?? '—' }}
-                <span v-if="member.user_id === data.myUserId" class="text-sm font-normal text-text-muted">
-                  ({{ t('workspace.you') }})
-                </span>
-              </p>
-              <p class="text-sm text-text-muted">
-                {{ t('workspace.joinedAt') }} {{ formatDate(member.created_at) }}
-              </p>
-            </div>
-          </div>
-          <span
-            class="shrink-0 rounded-full px-3 py-1 text-xs font-medium"
-            :class="ROLE_BADGE_CLASSES[member.role]"
-          >
-            {{ t(`role.${member.role}`) }}
-          </span>
-        </li>
-      </ul>
-
-      <!-- Invite links (managers only) -->
-      <template v-if="capabilities?.manageMembers">
-        <div class="mt-8 flex items-center justify-between">
-          <h2 class="text-lg font-semibold text-text">
-            {{ t('invite.linksTitle') }}
-            <span class="ml-1 text-text-muted">({{ data.links.length }})</span>
-          </h2>
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover"
-            @click="openInviteForm"
-          >
-            <AppIcon name="user-plus" class="h-4 w-4" />
-            {{ t('invite.send') }}
-          </button>
-        </div>
-
-        <p
-          v-if="data.links.length === 0"
-          class="mt-4 flex flex-col items-center gap-1 rounded-2xl border border-dashed border-border p-8 text-center text-sm text-text-muted"
-        >
-          <AppIcon name="link" class="mb-1 h-6 w-6 text-text-muted/60" />
-          {{ t('invite.linksEmpty') }}
-        </p>
-        <ul v-else class="mt-4 flex flex-col gap-3">
-          <li
-            v-for="link in data.links"
-            :key="link.id"
-            class="rounded-2xl border border-border bg-surface p-4 shadow-card"
-          >
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <div class="flex min-w-0 items-center gap-3">
-                <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
-                  <AppIcon name="link" class="h-5 w-5" />
+          <div>
+            <!-- Project Card Header -->
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="grid h-9 w-9 shrink-0 place-items-center bg-primary/10 text-primary">
+                  <AppIcon name="projects" class="h-4 w-4" />
                 </span>
                 <div class="min-w-0">
-                  <p class="truncate font-medium text-text">{{ linkUrl(link.token) }}</p>
-                  <p class="text-sm text-text-muted">
-                    {{ t('invite.invitedAs') }}
-                    <span
-                      class="ml-1 rounded-full px-2 py-0.5 text-xs font-medium"
-                      :class="ROLE_BADGE_CLASSES[link.role]"
-                    >
-                      {{ t(`role.${link.role}`) }}
-                    </span>
-                    &middot; {{ formatDate(link.created_at) }}
+                  <NuxtLink
+                    :to="`/projects/${project.id}`"
+                    class="truncate block text-sm font-bold text-text transition hover:text-primary"
+                  >
+                    {{ project.name }}
+                  </NuxtLink>
+                  <p v-if="project.description" class="truncate text-xs text-text-muted">
+                    {{ project.description }}
                   </p>
                 </div>
               </div>
-              <div class="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  class="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm font-medium transition hover:bg-surface-alt"
-                  :class="copiedToken === link.token ? 'text-success' : 'text-text'"
-                  @click="copyLink(link.token)"
-                >
-                  <AppIcon :name="copiedToken === link.token ? 'check' : 'copy'" class="h-4 w-4" />
-                  {{ copiedToken === link.token ? t('invite.copied') : t('invite.copyLink') }}
-                </button>
-                <button
-                  type="button"
-                  class="rounded-lg p-1.5 text-text-muted transition hover:bg-danger/10 hover:text-danger"
-                  :title="t('invite.revoke')"
-                  @click="deleteLink(link.id)"
-                >
-                  <AppIcon name="trash" class="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-            <!-- Social share -->
-            <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-              <span class="mr-1 text-xs font-medium uppercase tracking-wide text-text-muted">
-                {{ t('invite.shareVia') }}
-              </span>
-              <a
-                v-for="s in shareTargets(link.token)"
-                :key="s.key"
-                :href="s.href"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-text transition hover:bg-surface-alt"
+
+              <NuxtLink
+                :to="`/projects/${project.id}`"
+                class="shrink-0 border border-primary/30 bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary transition hover:bg-primary hover:text-primary-fg"
               >
-                <span
-                  class="grid h-5 w-5 place-items-center rounded-full text-[10px] font-bold text-white"
-                  :style="`background:${s.color}`"
-                >
-                  {{ s.key.charAt(0) }}
-                </span>
-                {{ s.key }}
-              </a>
+                เปิดบอร์ด →
+              </NuxtLink>
             </div>
-          </li>
-        </ul>
-      </template>
+
+            <!-- Progress + Status Counts -->
+            <div class="mt-3.5 flex items-center justify-between gap-3 text-[11px]">
+              <div class="flex items-center gap-3 text-text-muted">
+                <span class="inline-flex items-center gap-1">
+                  <span class="h-2 w-2 rounded-full bg-info" />
+                  รอทำ {{ project.todo }}
+                </span>
+                <span class="inline-flex items-center gap-1">
+                  <span class="h-2 w-2 rounded-full bg-warning" />
+                  กำลังทำ {{ project.inProgress }}
+                </span>
+                <span class="inline-flex items-center gap-1">
+                  <span class="h-2 w-2 rounded-full bg-success" />
+                  เสร็จ {{ project.done }}
+                </span>
+              </div>
+              <span class="font-bold text-primary">{{ project.pct }}%</span>
+            </div>
+            <div class="mt-1.5 h-1.5 w-full bg-surface-alt overflow-hidden">
+              <div class="h-full bg-primary transition-all" :style="{ width: `${project.pct}%` }" />
+            </div>
+
+            <!-- Recent Tasks Preview inside Project Card (Click to open 2-col TaskDetail Modal!) -->
+            <div class="mt-3.5 border-t border-border/60 pt-2.5">
+              <div v-if="project.previewTasks.length === 0" class="py-2 text-center text-xs text-text-muted">
+                ยังไม่มีงานในโปรเจกต์นี้
+              </div>
+              <ul v-else class="divide-y divide-border/50">
+                <li
+                  v-for="tk in project.previewTasks"
+                  :key="tk.id"
+                  class="flex items-center justify-between gap-2 py-1.5 text-xs cursor-pointer transition hover:bg-surface-alt/50 px-1.5 -mx-1.5"
+                  @click="taskModal.open(tk.id)"
+                >
+                  <div class="flex min-w-0 items-center gap-2">
+                    <AppIcon
+                      :name="tk.status === 'done' ? 'check-circle' : tk.status === 'in_progress' ? 'play' : 'circle'"
+                      class="h-3.5 w-3.5 shrink-0"
+                      :class="tk.status === 'done' ? 'text-success' : tk.status === 'in_progress' ? 'text-warning' : 'text-info'"
+                    />
+                    <span
+                      class="truncate font-medium"
+                      :class="tk.status === 'done' ? 'line-through text-text-muted' : 'text-text hover:text-primary'"
+                    >
+                      {{ tk.title }}
+                    </span>
+                  </div>
+                  <span v-if="tk.due_date" class="shrink-0 text-[10px] text-text-muted">
+                    {{ formatDate(tk.due_date) }}
+                  </span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- Footer Link if more than 3 tasks -->
+          <div v-if="project.total > 3" class="mt-2 pt-2 border-t border-border/40 text-right">
+            <NuxtLink
+              :to="`/projects/${project.id}`"
+              class="text-[11px] font-semibold text-text-muted hover:text-primary"
+            >
+              ดูงานทั้งหมด {{ project.total }} รายการ →
+            </NuxtLink>
+          </div>
+        </div>
+      </div>
     </template>
 
-    <AppModal :show="showProjectForm" max-width="max-w-md" @close="cancelProjectForm">
-      <div class="flex items-start justify-between gap-4">
-        <div class="flex items-center gap-3">
-          <span class="grid h-11 w-11 place-items-center rounded-xl bg-gradient-to-br from-primary to-primary-hover text-primary-fg">
-            <AppIcon name="projects" class="h-5 w-5" />
-          </span>
-          <div>
-            <h2 class="text-lg font-bold text-text">{{ t('project.create') }}</h2>
-            <p class="text-sm text-text-muted">{{ t('project.createSubtitle') }}</p>
+    <!-- ===================================================== -->
+    <!-- MODAL 1: MEMBERS & INVITE LINKS                       -->
+    <!-- ===================================================== -->
+    <AppModal :show="showMembersModal" max-width="max-w-lg" @close="showMembersModal = false">
+      <div v-if="data">
+        <div class="flex items-center justify-between border-b border-border pb-3">
+          <div class="flex items-center gap-2">
+            <span class="grid h-8 w-8 place-items-center bg-primary/10 text-primary">
+              <AppIcon name="members" class="h-4 w-4" />
+            </span>
+            <div>
+              <h2 class="text-base font-bold text-text">{{ data.workspace.name }}</h2>
+              <p class="text-[11px] text-text-muted">สมาชิกในทีมและการเชิญเข้าร่วม</p>
+            </div>
           </div>
-        </div>
-        <button
-          type="button"
-          class="rounded-lg p-1 text-text-muted transition hover:bg-surface-alt hover:text-text"
-          @click="cancelProjectForm"
-        >
-          <AppIcon name="x" class="h-5 w-5" />
-        </button>
-      </div>
-
-      <form class="mt-5 flex flex-col gap-4" @submit.prevent="createProject">
-        <div>
-          <label class="mb-1.5 block text-sm font-medium text-text">{{ t('project.namePlaceholder') }}</label>
-          <input
-            ref="projectNameInput"
-            v-model="projectName"
-            type="text"
-            maxlength="80"
-            :placeholder="t('project.namePlaceholder')"
-            class="w-full rounded-xl border border-border bg-surface px-3.5 py-2.5 text-text focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-            @keyup.esc="cancelProjectForm"
-          />
-        </div>
-        <div>
-          <label class="mb-1.5 block text-sm font-medium text-text">{{ t('project.descriptionPlaceholder') }}</label>
-          <textarea
-            v-model="projectDescription"
-            rows="3"
-            maxlength="500"
-            :placeholder="t('project.descriptionPlaceholder')"
-            class="w-full resize-y rounded-xl border border-border bg-surface px-3.5 py-2.5 text-text focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-          />
-        </div>
-        <p v-if="projectError" class="text-sm text-danger">{{ projectError }}</p>
-
-        <div class="flex justify-end gap-3">
           <button
             type="button"
-            class="rounded-xl border border-border px-4 py-2.5 text-sm font-medium text-text-muted transition hover:text-text"
-            @click="cancelProjectForm"
+            class="p-1 text-text-muted transition hover:text-text"
+            @click="showMembersModal = false"
           >
-            {{ t('common.cancel') }}
+            <AppIcon name="x" class="h-4 w-4" />
+          </button>
+        </div>
+
+        <!-- Sub-tabs inside modal if manager -->
+        <div v-if="capabilities?.manageMembers" class="mt-3 flex gap-1 border-b border-border pb-2.5">
+          <button
+            type="button"
+            class="px-3 py-1 text-xs font-semibold transition"
+            :class="membersModalTab === 'members' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:bg-surface-alt hover:text-text'"
+            @click="membersModalTab = 'members'"
+          >
+            รายชื่อสมาชิก ({{ data.members.length }})
           </button>
           <button
-            type="submit"
-            :disabled="creatingProject || !projectName.trim()"
-            class="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover disabled:opacity-60"
+            type="button"
+            class="px-3 py-1 text-xs font-semibold transition"
+            :class="membersModalTab === 'invites' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:bg-surface-alt hover:text-text'"
+            @click="membersModalTab = 'invites'"
           >
-            <AppIcon name="plus" class="h-4 w-4" />
-            {{ creatingProject ? t('common.loading') : t('project.create') }}
+            ลิงก์เชิญเข้าทีม ({{ data.links.length }})
           </button>
         </div>
-      </form>
-    </AppModal>
 
-    <AppModal :show="showInviteForm" max-width="max-w-md" @close="cancelInviteForm">
-      <div class="flex items-start justify-between gap-4">
-        <div class="flex items-center gap-3">
-          <span class="grid h-11 w-11 place-items-center rounded-xl bg-gradient-to-br from-primary to-info text-primary-fg">
-            <AppIcon name="link" class="h-5 w-5" />
-          </span>
-          <div>
-            <h2 class="text-lg font-bold text-text">{{ t('invite.linkModalTitle') }}</h2>
-            <p class="text-sm text-text-muted">{{ t('invite.linkModalSubtitle') }}</p>
+        <!-- Tab: Members List -->
+        <div v-if="membersModalTab === 'members'" class="mt-3 max-h-80 overflow-y-auto divide-y divide-border">
+          <div
+            v-for="member in data.members"
+            :key="member.user_id"
+            class="flex items-center justify-between py-2.5"
+          >
+            <div class="flex min-w-0 items-center gap-3">
+              <AppAvatar
+                :src="member.profile?.avatar_url"
+                :name="member.profile?.display_name"
+                size="h-8 w-8"
+              />
+              <div class="min-w-0">
+                <p class="truncate text-xs font-bold text-text">
+                  {{ member.profile?.display_name ?? '—' }}
+                  <span v-if="member.user_id === data.myUserId" class="ml-1 font-normal text-primary">
+                    ({{ t('workspace.you') }})
+                  </span>
+                </p>
+                <p class="text-[11px] text-text-muted">
+                  {{ t('workspace.joinedAt') }} {{ formatDate(member.created_at) }}
+                </p>
+              </div>
+            </div>
+            <span
+              class="shrink-0 border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider"
+              :class="ROLE_BADGE_CLASSES[member.role]"
+            >
+              {{ t(`role.${member.role}`) }}
+            </span>
           </div>
         </div>
-        <button
-          type="button"
-          class="rounded-lg p-1 text-text-muted transition hover:bg-surface-alt hover:text-text"
-          @click="cancelInviteForm"
-        >
-          <AppIcon name="x" class="h-5 w-5" />
-        </button>
-      </div>
 
-      <!-- Create a new link -->
-      <form class="mt-5 flex items-end gap-3" @submit.prevent="createLink">
-        <div class="flex-1">
-          <label class="mb-1.5 block text-sm font-medium text-text">{{ t('invite.roleLabel') }}</label>
-          <select
-            v-model="linkRole"
-            class="w-full rounded-xl border border-border bg-surface px-3.5 py-2.5 text-text focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-          >
-            <option v-for="r in INVITABLE_ROLES" :key="r" :value="r">
-              {{ t(`role.${r}`) }}
-            </option>
-          </select>
+        <!-- Tab: Invite Links -->
+        <div v-else-if="capabilities?.manageMembers" class="mt-3">
+          <form class="flex items-end gap-2" @submit.prevent="createLink">
+            <div class="flex-1">
+              <label class="mb-1 block text-xs font-semibold text-text">{{ t('invite.roleLabel') }}</label>
+              <select
+                v-model="linkRole"
+                class="h-9 w-full border border-border bg-surface px-3 text-xs text-text focus:border-primary focus:outline-hidden"
+              >
+                <option v-for="r in INVITABLE_ROLES" :key="r" :value="r">
+                  {{ t(`role.${r}`) }}
+                </option>
+              </select>
+            </div>
+            <button
+              type="submit"
+              :disabled="creatingLink"
+              class="inline-flex h-9 items-center gap-1.5 bg-primary px-3.5 text-xs font-semibold text-primary-fg shadow-xs transition hover:bg-primary-hover disabled:opacity-50"
+            >
+              <AppIcon name="plus" class="h-3.5 w-3.5" />
+              {{ creatingLink ? t('common.loading') : t('invite.createLink') }}
+            </button>
+          </form>
+          <p v-if="linkError" class="mt-2 text-xs text-danger">{{ linkError }}</p>
+
+          <div class="mt-4 max-h-60 overflow-y-auto space-y-2">
+            <p v-if="data.links.length === 0" class="border border-dashed border-border p-6 text-center text-xs text-text-muted">
+              {{ t('invite.linksEmpty') }}
+            </p>
+            <div
+              v-for="link in data.links"
+              :key="link.id"
+              class="flex items-center gap-2 border border-border bg-surface-alt/40 p-2.5"
+            >
+              <span
+                class="shrink-0 border px-1.5 py-0.2 text-[10px] font-semibold uppercase"
+                :class="ROLE_BADGE_CLASSES[link.role]"
+              >
+                {{ t(`role.${link.role}`) }}
+              </span>
+              <span class="min-w-0 flex-1 truncate text-xs text-text-muted font-mono">{{ linkUrl(link.token) }}</span>
+              <button
+                type="button"
+                class="shrink-0 border border-border bg-surface px-2.5 py-1 text-xs font-semibold transition hover:bg-surface-alt"
+                :class="copiedToken === link.token ? 'text-success border-success/40' : 'text-text'"
+                @click="copyLink(link.token)"
+              >
+                {{ copiedToken === link.token ? t('invite.copied') : t('invite.copyLink') }}
+              </button>
+              <button
+                type="button"
+                class="shrink-0 p-1 text-text-muted transition hover:bg-danger/10 hover:text-danger"
+                :title="t('invite.revoke')"
+                @click="deleteLink(link.id)"
+              >
+                <AppIcon name="trash" class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
-        <button
-          type="submit"
-          :disabled="creatingLink"
-          class="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover disabled:opacity-60"
-        >
-          <AppIcon name="plus" class="h-4 w-4" />
-          {{ creatingLink ? t('common.loading') : t('invite.createLink') }}
-        </button>
-      </form>
-      <p v-if="linkError" class="mt-2 text-sm text-danger">{{ linkError }}</p>
-
-      <!-- Existing links: copy / revoke -->
-      <div v-if="data && data.links.length" class="mt-5 border-t border-border pt-4">
-        <p class="mb-2 text-xs font-medium uppercase tracking-wide text-text-muted">
-          {{ t('invite.activeLinks') }}
-        </p>
-        <ul class="flex max-h-64 flex-col gap-2 overflow-y-auto">
-          <li
-            v-for="link in data.links"
-            :key="link.id"
-            class="flex items-center gap-2 rounded-xl border border-border bg-surface-alt/40 p-2.5"
-          >
-            <span
-              class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
-              :class="ROLE_BADGE_CLASSES[link.role]"
-            >
-              {{ t(`role.${link.role}`) }}
-            </span>
-            <span class="min-w-0 flex-1 truncate text-xs text-text-muted">{{ linkUrl(link.token) }}</span>
-            <button
-              type="button"
-              class="shrink-0 rounded-lg p-1.5 transition hover:bg-surface"
-              :class="copiedToken === link.token ? 'text-success' : 'text-text-muted hover:text-text'"
-              :title="t('invite.copyLink')"
-              @click="copyLink(link.token)"
-            >
-              <AppIcon :name="copiedToken === link.token ? 'check' : 'copy'" class="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              class="shrink-0 rounded-lg p-1.5 text-text-muted transition hover:bg-danger/10 hover:text-danger"
-              :title="t('invite.revoke')"
-              @click="deleteLink(link.id)"
-            >
-              <AppIcon name="trash" class="h-4 w-4" />
-            </button>
-          </li>
-        </ul>
       </div>
+    </AppModal>
 
-      <button
-        type="button"
-        class="mt-6 w-full rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover"
-        @click="cancelInviteForm"
-      >
-        {{ t('invite.done') }}
-      </button>
+    <!-- ===================================================== -->
+    <!-- MODAL 2: EDIT WORKSPACE NAME                          -->
+    <!-- ===================================================== -->
+    <AppModal :show="showEditWsModal" max-width="max-w-sm" @close="showEditWsModal = false">
+      <div>
+        <div class="flex items-center justify-between border-b border-border pb-3">
+          <h2 class="text-base font-bold text-text">แก้ไขชื่อทีม</h2>
+          <button type="button" class="p-1 text-text-muted hover:text-text" @click="showEditWsModal = false">
+            <AppIcon name="x" class="h-4 w-4" />
+          </button>
+        </div>
+        <form class="mt-4 space-y-3.5" @submit.prevent="saveWorkspaceName">
+          <div>
+            <label class="mb-1 block text-xs font-semibold text-text">ชื่อทีม <span class="text-danger">*</span></label>
+            <input
+              v-model="editWsName"
+              type="text"
+              required
+              maxlength="80"
+              class="h-9 w-full border border-border bg-surface px-3 text-xs text-text focus:border-primary focus:outline-hidden"
+            />
+          </div>
+          <div class="flex justify-end gap-2 border-t border-border pt-3">
+            <button
+              type="button"
+              class="border border-border px-3.5 py-1.5 text-xs font-medium text-text-muted hover:bg-surface-alt"
+              @click="showEditWsModal = false"
+            >
+              {{ t('common.cancel') }}
+            </button>
+            <button
+              type="submit"
+              :disabled="savingWs || !editWsName.trim()"
+              class="bg-primary px-4 py-1.5 text-xs font-semibold text-primary-fg hover:bg-primary-hover disabled:opacity-50"
+            >
+              {{ savingWs ? t('common.loading') : t('common.save') }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </AppModal>
+
+    <!-- ===================================================== -->
+    <!-- MODAL 3: CREATE PROJECT                               -->
+    <!-- ===================================================== -->
+    <AppModal :show="showProjectForm" max-width="max-w-md" @close="cancelProjectForm">
+      <div>
+        <div class="flex items-center justify-between border-b border-border pb-3">
+          <div class="flex items-center gap-2">
+            <span class="grid h-8 w-8 place-items-center bg-primary text-primary-fg">
+              <AppIcon name="projects" class="h-4 w-4" />
+            </span>
+            <div>
+              <h2 class="text-base font-bold text-text">{{ t('project.create') }}</h2>
+              <p class="text-[11px] text-text-muted">{{ data?.workspace.name }}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="p-1 text-text-muted transition hover:text-text"
+            @click="cancelProjectForm"
+          >
+            <AppIcon name="x" class="h-4 w-4" />
+          </button>
+        </div>
+
+        <form class="mt-4 space-y-3.5" @submit.prevent="createProject">
+          <div>
+            <label class="mb-1 block text-xs font-semibold text-text">
+              {{ t('project.namePlaceholder') }} <span class="text-danger">*</span>
+            </label>
+            <input
+              ref="projectNameInput"
+              v-model="projectName"
+              type="text"
+              required
+              maxlength="80"
+              :placeholder="t('project.namePlaceholder')"
+              class="h-9 w-full border border-border bg-surface px-3 text-xs text-text focus:border-primary focus:outline-hidden"
+              @keyup.esc="cancelProjectForm"
+            />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-semibold text-text">{{ t('project.descriptionPlaceholder') }}</label>
+            <textarea
+              v-model="projectDescription"
+              rows="3"
+              maxlength="500"
+              :placeholder="t('project.descriptionPlaceholder')"
+              class="w-full border border-border bg-surface p-2.5 text-xs text-text focus:border-primary focus:outline-hidden resize-none"
+            />
+          </div>
+          <p v-if="projectError" class="text-xs text-danger">{{ projectError }}</p>
+
+          <div class="flex justify-end gap-2 border-t border-border pt-3">
+            <button
+              type="button"
+              class="border border-border px-3.5 py-1.5 text-xs font-medium text-text-muted transition hover:bg-surface-alt hover:text-text"
+              @click="cancelProjectForm"
+            >
+              {{ t('common.cancel') }}
+            </button>
+            <button
+              type="submit"
+              :disabled="creatingProject || !projectName.trim()"
+              class="inline-flex items-center gap-1.5 bg-primary px-4 py-1.5 text-xs font-semibold text-primary-fg shadow-xs transition hover:bg-primary-hover disabled:opacity-50"
+            >
+              <AppIcon name="plus" class="h-3.5 w-3.5" />
+              {{ creatingProject ? t('common.loading') : t('project.create') }}
+            </button>
+          </div>
+        </form>
+      </div>
     </AppModal>
   </div>
 </template>

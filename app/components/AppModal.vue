@@ -12,9 +12,9 @@ const emit = defineEmits<{ close: [] }>()
 <template>
   <Teleport to="body">
     <div v-if="show" class="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div class="absolute inset-0 bg-text/50 backdrop-blur-sm" @click="emit('close')" />
+      <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="emit('close')" />
       <div
-        class="relative w-full rounded-2xl bg-surface p-6 shadow-modal"
+        class="relative w-full border border-border bg-surface p-6 shadow-modal"
         :class="maxWidth ?? 'max-w-sm'"
       >
         <slot />

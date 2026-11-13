@@ -14,7 +14,7 @@ function handleClose() {
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl py-6">
+  <div class="mx-auto max-w-4xl border border-border bg-surface shadow-card">
     <TaskDetail :task-id="taskId" @close="handleClose" />
   </div>
 </template>

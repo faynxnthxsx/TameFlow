@@ -1,12 +1,21 @@
 <script setup lang="ts">
-import { formatDate as _formatDate } from '~/utils/dates'
+import { formatDate as _formatDate, getDueStatus } from '~/utils/dates'
 import type { DueStatus } from '~/utils/dates'
 import type { WorkspaceRole } from '~/utils/permissions'
+import { canEditTask, resolveCapabilities } from '~/utils/permissions'
 import type { TaskPriority, TaskStatus, TaskType } from '~/utils/tasks'
+import {
+  groupTasksByStatus,
+  isTaskStatus,
+  TASK_PRIORITIES,
+  TASK_STATUSES,
+  TASK_TYPES
+} from '~/utils/tasks'
 
 const route = useRoute()
 const { t, locale } = useI18n()
 const supabase = useSupabaseClient()
+const toast = useToast()
 
 const projectId = route.params.id as string
 
@@ -21,6 +30,9 @@ interface BoardTask {
   created_by: string | null
   assignee_id: string | null
   assignee: { display_name: string | null; avatar_url: string | null } | null
+  comment_count: number
+  checklist_done: number
+  checklist_total: number
 }
 
 const { data, pending, error, refresh } = await useAsyncData(
@@ -28,7 +40,7 @@ const { data, pending, error, refresh } = await useAsyncData(
   async () => {
     const projectRes = await supabase
       .from('projects')
-      .select('id, name, description, workspace_id, workspace:workspaces (name)')
+      .select('id, name, description, workspace_id, workspace:workspaces (id, name)')
       .eq('id', projectId)
       .single()
     if (projectRes.error) throw projectRes.error
@@ -38,7 +50,7 @@ const { data, pending, error, refresh } = await useAsyncData(
       supabase
         .from('tasks')
         .select(
-          'id, title, description, status, priority, type, due_date, created_by, assignee_id, assignee:user_profiles!tasks_assignee_id_fkey (display_name, avatar_url)'
+          'id, title, description, status, priority, type, due_date, created_by, assignee_id, assignee:user_profiles!tasks_assignee_id_fkey (display_name, avatar_url), comments:task_comments(count), checklist:task_checklist_items(id, is_done)'
         )
         .eq('project_id', projectId)
         .order('created_at', { ascending: true }),
@@ -53,9 +65,12 @@ const { data, pending, error, refresh } = await useAsyncData(
     if (membersRes.error) throw membersRes.error
     if (roleRes.error) throw roleRes.error
 
-    const tasks: BoardTask[] = (tasksRes.data ?? []).map((row) => ({
+    const tasks: BoardTask[] = (tasksRes.data ?? []).map((row: any) => ({
       ...row,
-      status: isTaskStatus(row.status) ? row.status : 'todo'
+      status: isTaskStatus(row.status) ? row.status : 'todo',
+      comment_count: row.comments?.[0]?.count ?? 0,
+      checklist_done: (row.checklist ?? []).filter((c: any) => c.is_done).length,
+      checklist_total: (row.checklist ?? []).length
     }))
     return {
       project,
@@ -72,17 +87,51 @@ const capabilities = computed(() =>
   data.value?.role ? resolveCapabilities(data.value.role) : null
 )
 
-// --- filters ---
+// --- view & filters ---
+const viewMode = ref<'board' | 'list'>('board')
 const searchQuery = ref('')
 const filterAssignee = ref('')
 const filterPriority = ref('')
-const expandedColumns = ref<Record<TaskStatus, boolean>>({ todo: false, in_progress: false, done: false })
+const hideCompleted = ref(true)
+const compactCards = ref(false)
+const PAGE_SIZE = 10
+const visibleCount = ref<Record<TaskStatus, number>>({
+  todo: PAGE_SIZE,
+  in_progress: PAGE_SIZE,
+  done: PAGE_SIZE
+})
+
+const totalTasksCount = computed(() => data.value?.tasks.length ?? 0)
+const doneTasksCount = computed(() => (data.value?.tasks ?? []).filter((tk) => tk.status === 'done').length)
+const completionPct = computed(() =>
+  totalTasksCount.value ? Math.round((doneTasksCount.value / totalTasksCount.value) * 100) : 0
+)
+
+const hasActiveFilters = computed(
+  () =>
+    !!searchQuery.value ||
+    !!filterAssignee.value ||
+    !!filterPriority.value
+)
+
+function clearFilters() {
+  searchQuery.value = ''
+  filterAssignee.value = ''
+  filterPriority.value = ''
+}
 
 const filteredTasks = computed(() => {
   let list = data.value?.tasks ?? []
-  if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase()
-    list = list.filter((t) => t.title.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q))
+  if (hideCompleted.value) {
+    list = list.filter((t) => t.status !== 'done')
+  }
+  if (searchQuery.value.trim()) {
+    const q = searchQuery.value.trim().toLowerCase()
+    list = list.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        (t.description || '').toLowerCase().includes(q)
+    )
   }
   if (filterAssignee.value) {
     if (filterAssignee.value === 'me') {
@@ -101,7 +150,7 @@ const filteredTasks = computed(() => {
 
 const columns = computed(() => groupTasksByStatus(filteredTasks.value))
 
-// Option lists for the styled AppSelect dropdowns (re-localize with `t`).
+// Option lists
 const statusOptions = computed(() =>
   TASK_STATUSES.map((s) => ({ value: s, label: t(`taskStatus.${s}`) }))
 )
@@ -120,9 +169,9 @@ const assigneeOptions = computed(() => [
 ])
 
 const filterAssigneeOptions = computed(() => [
-  { value: '', label: t('task.filterAll') || 'ทั้งหมด' },
-  { value: 'me', label: t('task.filterMyTasks') || 'งานของฉัน' },
-  { value: 'unassigned', label: t('task.filterUnassigned') || 'ไม่มีผู้รับผิดชอบ' },
+  { value: '', label: t('task.filterAll') },
+  { value: 'me', label: t('task.filterMyTasks') },
+  { value: 'unassigned', label: t('task.filterUnassigned') },
   ...(data.value?.members ?? []).map((m) => ({
     value: m.user_id,
     label: m.profile?.display_name ?? '—'
@@ -130,11 +179,11 @@ const filterAssigneeOptions = computed(() => [
 ])
 
 const filterPriorityOptions = computed(() => [
-  { value: '', label: t('task.filterAllPriorities') || 'ความสำคัญทั้งหมด' },
+  { value: '', label: t('task.filterAllPriorities') },
   ...priorityOptions.value
 ])
 
-// --- create form ---
+// --- Full Create Form Modal ---
 const showForm = ref(false)
 const titleInput = ref<HTMLInputElement | null>(null)
 const newTitle = ref('')
@@ -147,7 +196,8 @@ const newStatus = ref<TaskStatus>('todo')
 const creating = ref(false)
 const errorMsg = ref('')
 
-function openForm() {
+function openForm(defaultStatus: TaskStatus = 'todo') {
+  newStatus.value = defaultStatus
   showForm.value = true
   nextTick(() => titleInput.value?.focus())
 }
@@ -185,8 +235,7 @@ async function createTask() {
     errorMsg.value = t('error.generic')
     return
   }
-  
-  // Trigger LINE notification if assigned to someone
+
   if (newAssignee.value) {
     $fetch('/api/line/notify', {
       method: 'POST',
@@ -196,30 +245,95 @@ async function createTask() {
         projectName: data.value?.project.name,
         projectId: projectId
       }
-    }).catch(e => console.error('Failed to notify assignee:', e))
+    }).catch((e) => console.error('Failed to notify assignee:', e))
   }
 
   cancelForm()
+  toast.success('สร้างงานสำเร็จ')
   await refresh()
 }
 
 // --- card actions ---
 function canMove(task: BoardTask) {
-  if (!data.value?.role) return false
-  return canEditTask(data.value.role, task.created_by === data.value.myUserId)
+  const d = data.value
+  if (!d?.role || !d?.myUserId) return false
+  const isOwnTask = Boolean(task.created_by && task.created_by === d.myUserId)
+  return canEditTask(d.role, isOwnTask)
 }
 
 async function moveTask(task: BoardTask, status: TaskStatus) {
+  if (!canMove(task) || task.status === status) return
   errorMsg.value = ''
+  const prevStatus = task.status
+  task.status = status
   const { error: updateError } = await supabase
     .from('tasks')
     .update({ status })
     .eq('id', task.id)
   if (updateError) {
+    task.status = prevStatus
     errorMsg.value = t('error.generic')
     return
   }
-  await refresh()
+}
+
+// --- Drag & Drop ---
+const draggedTask = ref<BoardTask | null>(null)
+const dragOverStatus = ref<TaskStatus | null>(null)
+const activeMenuTaskId = ref<string | null>(null)
+
+if (import.meta.client) {
+  useEventListener('click', () => {
+    activeMenuTaskId.value = null
+  })
+}
+
+function onDragStart(event: DragEvent, task: BoardTask) {
+  if (!canMove(task)) {
+    event.preventDefault()
+    return
+  }
+  draggedTask.value = task
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', task.id)
+  }
+}
+
+function onDragEnd() {
+  draggedTask.value = null
+  dragOverStatus.value = null
+}
+
+function onDragOver(event: DragEvent, status: TaskStatus) {
+  event.preventDefault()
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = 'move'
+  }
+  if (dragOverStatus.value !== status) {
+    dragOverStatus.value = status
+  }
+}
+
+function onDragLeave(event: DragEvent, status: TaskStatus) {
+  const related = event.relatedTarget as Node | null
+  const currentTarget = event.currentTarget as Node | null
+  if (currentTarget && related && currentTarget.contains(related)) {
+    return
+  }
+  if (dragOverStatus.value === status) {
+    dragOverStatus.value = null
+  }
+}
+
+async function onDrop(event: DragEvent, targetStatus: TaskStatus) {
+  event.preventDefault()
+  const task = draggedTask.value
+  draggedTask.value = null
+  dragOverStatus.value = null
+
+  if (!task || task.status === targetStatus) return
+  await moveTask(task, targetStatus)
 }
 
 const taskToDelete = ref<BoardTask | null>(null)
@@ -250,411 +364,818 @@ async function confirmDelete() {
 const taskModal = useTaskModal()
 watch(taskModal.refreshTrigger, () => refresh())
 
-// --- display helpers ---
 const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
 
 const DUE_CLASSES: Record<DueStatus, string> = {
-  overdue: 'text-danger font-medium',
-  'due-soon': 'text-warning font-medium',
+  overdue: 'text-danger font-semibold',
+  'due-soon': 'text-warning font-semibold',
   upcoming: 'text-text-muted',
   none: 'text-text-muted'
 }
 
 const PRIORITY_BADGE_CLASSES: Record<string, string> = {
-  low: 'border-priority-low text-priority-low',
-  medium: 'border-priority-medium text-priority-medium',
-  high: 'border-priority-high text-priority-high',
-  critical: 'border-priority-critical text-priority-critical'
+  low: 'border-success/30 bg-success/10 text-success',
+  medium: 'border-warning/30 bg-warning/10 text-warning',
+  high: 'border-danger/30 bg-danger/10 text-danger',
+  critical: 'border-priority-critical/30 bg-priority-critical/10 text-priority-critical'
 }
 
-const STATUS_DOT: Record<TaskStatus, string> = {
-  todo: 'var(--tf-color-text-muted)',
-  in_progress: 'var(--tf-color-primary)',
-  done: 'var(--tf-color-success)'
+// Left border accent color on task cards based on priority
+const PRIORITY_LEFT_BORDER: Record<string, string> = {
+  low: 'border-l-[3px] border-l-success',
+  medium: 'border-l-[3px] border-l-warning',
+  high: 'border-l-[3px] border-l-danger',
+  critical: 'border-l-[3px] border-l-priority-critical'
+}
+
+// Column header top accent & badge styling
+const COLUMN_THEME: Record<
+  TaskStatus,
+  {
+    topBorder: string
+    headerBg: string
+    badge: string
+    dot: string
+  }
+> = {
+  todo: {
+    topBorder: 'border-t-[3px] border-t-info',
+    headerBg: 'bg-info/5',
+    badge: 'border-info/30 bg-info/15 text-info',
+    dot: 'bg-info'
+  },
+  in_progress: {
+    topBorder: 'border-t-[3px] border-t-warning',
+    headerBg: 'bg-warning/5',
+    badge: 'border-warning/30 bg-warning/15 text-warning',
+    dot: 'bg-warning'
+  },
+  done: {
+    topBorder: 'border-t-[3px] border-t-success',
+    headerBg: 'bg-success/5',
+    badge: 'border-success/30 bg-success/15 text-success',
+    dot: 'bg-success'
+  }
 }
 </script>
 
 <template>
   <div class="mx-auto max-w-6xl">
-    <p v-if="pending" class="text-text-muted">{{ t('common.loading') }}</p>
+    <p v-if="pending && !data" class="py-12 text-center text-sm text-text-muted">
+      {{ t('common.loading') }}
+    </p>
 
     <template v-else-if="error || !data">
-      <p class="rounded-2xl border border-border bg-surface p-8 text-center text-text-muted">
-        {{ t('error.notFound') }}
-      </p>
-      <NuxtLink to="/workspaces" class="mt-4 block text-center text-sm font-medium text-primary hover:underline">
-        {{ t('common.back') }}
-      </NuxtLink>
+      <div class="border border-border bg-surface p-8 text-center shadow-card">
+        <p class="text-sm text-text-muted">{{ t('error.notFound') }}</p>
+        <NuxtLink
+          to="/projects"
+          class="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-primary hover:underline"
+        >
+          <AppIcon name="chevron-left" class="h-3.5 w-3.5" />
+          {{ t('common.back') }}
+        </NuxtLink>
+      </div>
     </template>
 
     <template v-else>
-      <!-- Create Task Full Page View -->
-      <div v-if="showForm" class="mx-auto max-w-6xl pb-10">
-        <!-- Breadcrumb & Header -->
-        <div class="mb-6">
+      <div>
+        <!-- Compact Header + Inline Progress -->
+        <div class="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2 text-xs text-text-muted">
+              <NuxtLink
+                to="/projects"
+                class="inline-flex items-center gap-1 font-medium transition hover:text-primary"
+              >
+                <AppIcon name="chevron-left" class="h-3.5 w-3.5" />
+                {{ t('nav.projects') }}
+              </NuxtLink>
+              <template v-if="data.project.workspace?.name">
+                <span>/</span>
+                <NuxtLink
+                  :to="`/workspaces/${data.project.workspace_id}`"
+                  class="font-medium transition hover:text-primary"
+                >
+                  {{ data.project.workspace.name }}
+                </NuxtLink>
+              </template>
+            </div>
+
+            <div class="mt-1 flex flex-wrap items-center gap-3">
+              <h1 class="text-2xl font-bold tracking-tight text-text">{{ data.project.name }}</h1>
+              <!-- Inline Progress Pill -->
+              <div class="flex items-center gap-2 border border-border bg-surface px-2.5 py-1 text-xs">
+                <span class="text-text-muted">
+                  เสร็จสิ้น <strong class="text-text">{{ doneTasksCount }}/{{ totalTasksCount }}</strong>
+                </span>
+                <div class="h-1.5 w-16 bg-surface-alt overflow-hidden">
+                  <div class="h-full bg-primary transition-all" :style="{ width: `${completionPct}%` }" />
+                </div>
+                <span class="font-bold text-primary">{{ completionPct }}%</span>
+              </div>
+            </div>
+
+            <p v-if="data.project.description" class="mt-1 max-w-2xl text-xs text-text-muted leading-relaxed">
+              {{ data.project.description }}
+            </p>
+          </div>
+
           <button
+            v-if="capabilities?.createTask"
             type="button"
-            class="text-sm text-text-muted hover:text-text flex items-center gap-1"
-            @click="cancelForm"
+            class="inline-flex h-9 items-center gap-1.5 bg-primary px-4 text-xs font-semibold text-primary-fg shadow-xs transition hover:bg-primary-hover"
+            @click="openForm('todo')"
           >
-            <AppIcon name="chevron-left" class="h-4 w-4" />
-            {{ data.project.name }} / {{ t('task.create') }}
+            <AppIcon name="plus" class="h-3.5 w-3.5" />
+            {{ t('task.create') }}
           </button>
-          
-          <div class="mt-4 flex items-center gap-4">
-            <span class="grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-primary to-brand-accent/80 text-primary-fg shadow-sm">
-              <AppIcon name="plus" class="h-6 w-6" />
-            </span>
-            <div>
-              <h1 class="text-2xl font-bold text-text">{{ t('task.create') }}</h1>
-              <p class="text-sm text-text-muted">{{ t('task.createSubtitle', 'เพิ่มงานใหม่เพื่อมอบหมายให้ทีม และติดตามความคืบหน้าได้ง่ายขึ้น') }}</p>
+        </div>
+
+        <p v-if="errorMsg" class="mt-3 border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+          {{ errorMsg }}
+        </p>
+
+        <!-- Unified Filter, Search & View Mode Toolbar -->
+        <div class="mt-4 flex flex-wrap items-center justify-between gap-2.5 border border-border bg-surface p-2.5 shadow-card">
+          <!-- Search Input -->
+          <div class="relative flex-1 min-w-[200px] sm:max-w-xs">
+            <AppIcon
+              name="search"
+              class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted"
+            />
+            <input
+              v-model="searchQuery"
+              type="text"
+              :placeholder="t('task.searchPlaceholder')"
+              class="h-9 w-full border border-border bg-surface pl-9 pr-8 text-xs text-text placeholder:text-text-muted/60 transition focus:border-primary focus:outline-hidden"
+            />
+            <button
+              v-if="searchQuery"
+              type="button"
+              class="absolute right-2 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center text-text-muted hover:text-text"
+              @click="searchQuery = ''"
+            >
+              <AppIcon name="x" class="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <!-- Filters & Board/List Toggle -->
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="w-36 sm:w-40">
+              <AppSelect
+                v-model="filterAssignee"
+                :options="filterAssigneeOptions"
+                icon="user"
+              />
+            </div>
+            <div class="w-36 sm:w-40">
+              <AppSelect
+                v-model="filterPriority"
+                :options="filterPriorityOptions"
+                icon="flag"
+              />
+            </div>
+
+            <button
+              type="button"
+              class="inline-flex h-9 items-center gap-1.5 border px-2.5 text-xs font-medium transition"
+              :class="hideCompleted ? 'border-primary bg-primary/10 text-primary' : 'border-border bg-surface text-text-muted hover:bg-surface-alt hover:text-text'"
+              @click="hideCompleted = !hideCompleted"
+            >
+              <AppIcon :name="hideCompleted ? 'check-circle' : 'circle'" class="h-3.5 w-3.5" />
+              <span class="hidden sm:inline">{{ hideCompleted ? t('task.showCompletedTasks') : t('task.hideCompletedTasks') }}</span>
+            </button>
+
+            <button
+              type="button"
+              class="inline-flex h-9 items-center gap-1.5 border px-2.5 text-xs font-medium transition"
+              :class="compactCards ? 'border-primary bg-primary/10 text-primary' : 'border-border bg-surface text-text-muted hover:bg-surface-alt hover:text-text'"
+              title="สลับการ์ดแบบกะทัดรัด"
+              @click="compactCards = !compactCards"
+            >
+              <AppIcon name="list" class="h-3.5 w-3.5" />
+              <span class="hidden sm:inline">กะทัดรัด</span>
+            </button>
+
+            <button
+              v-if="hasActiveFilters"
+              type="button"
+              class="inline-flex h-9 items-center gap-1 border border-border bg-surface px-2.5 text-xs font-medium text-text-muted transition hover:bg-surface-alt hover:text-text"
+              @click="clearFilters"
+            >
+              <AppIcon name="x" class="h-3.5 w-3.5" />
+              {{ t('task.clearFilters') }}
+            </button>
+
+            <!-- Board / List View Toggle -->
+            <div class="flex items-center border border-border bg-surface p-0.5">
+              <button
+                type="button"
+                class="inline-flex h-8 items-center gap-1 px-2.5 text-xs font-semibold transition"
+                :class="viewMode === 'board' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:text-text'"
+                @click="viewMode = 'board'"
+              >
+                <AppIcon name="dashboard" class="h-3.5 w-3.5" />
+                <span>บอร์ด</span>
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-8 items-center gap-1 px-2.5 text-xs font-semibold transition"
+                :class="viewMode === 'list' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:text-text'"
+                @click="viewMode = 'list'"
+              >
+                <AppIcon name="list" class="h-3.5 w-3.5" />
+                <span>รายการ</span>
+              </button>
             </div>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_300px]">
-          <!-- Left: Main Form -->
-          <form class="rounded-3xl bg-surface p-6 shadow-sm border border-border" @submit.prevent="createTask">
-            <div class="grid gap-6">
-              
-              <!-- Row 1: Title & Type -->
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div>
-                  <label class="mb-2 flex items-center gap-1.5 text-sm font-semibold text-text">
-                    <AppIcon name="dashboard" class="h-4 w-4 text-primary" />
-                    ชื่องาน <span class="text-danger">*</span>
-                  </label>
-                  <input
-                    ref="titleInput"
-                    v-model="newTitle"
-                    type="text"
-                    maxlength="200"
-                    placeholder="เช่น แก้ไขหน้า Dashboard"
-                    class="w-full rounded-xl border border-border bg-surface px-4 py-2.5 text-text focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                    @keyup.esc="cancelForm"
-                  />
-                </div>
-                <div>
-                  <label class="mb-2 flex items-center gap-1.5 text-sm font-semibold text-text">
-                    <AppIcon name="list" class="h-4 w-4 text-primary" />
-                    หมวดหมู่
-                  </label>
-                  <AppSelect
-                    v-model="newType"
-                    :options="typeOptions"
-                  />
+        <!-- ======================================================= -->
+        <!-- VIEW 1: MODERN LINEAR / NOTION KANBAN BOARD             -->
+        <!-- ======================================================= -->
+        <div v-if="viewMode === 'board'" class="mt-4 grid gap-4 md:grid-cols-3 items-start">
+          <section
+            v-for="status in TASK_STATUSES"
+            :key="status"
+            class="flex flex-col border border-border bg-surface-alt/30 shadow-card transition-all"
+            :class="[
+              COLUMN_THEME[status].topBorder,
+              dragOverStatus === status && draggedTask?.status !== status
+                ? 'ring-2 ring-primary bg-primary/10'
+                : ''
+            ]"
+            @dragover.prevent="onDragOver($event, status)"
+            @dragleave="onDragLeave($event, status)"
+            @drop="onDrop($event, status)"
+          >
+            <!-- Color-Coded Column Header -->
+            <div
+              class="flex items-center justify-between border-b border-border px-3.5 py-2.5"
+              :class="COLUMN_THEME[status].headerBg"
+            >
+              <h2 class="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-text">
+                <span class="h-2.5 w-2.5 rounded-full" :class="COLUMN_THEME[status].dot" />
+                <span>{{ t(`taskStatus.${status}`) }}</span>
+                <span
+                  class="border px-1.5 py-0.2 text-[11px] font-bold"
+                  :class="COLUMN_THEME[status].badge"
+                >
+                  {{ columns[status].length }}
+                </span>
+              </h2>
+
+              <button
+                v-if="capabilities?.createTask"
+                type="button"
+                class="inline-flex items-center gap-1 border border-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-text-muted transition hover:border-primary/50 hover:text-primary"
+                :title="`เพิ่มงานใน ${t('taskStatus.' + status)}`"
+                @click="openForm(status)"
+              >
+                <AppIcon name="plus" class="h-3 w-3" />
+                <span>เพิ่ม</span>
+              </button>
+            </div>
+
+            <!-- Column Body -->
+            <div class="flex flex-col gap-2.5 p-3 min-h-[340px]">
+              <!-- Drop Target Indicator -->
+              <div
+                v-if="dragOverStatus === status && draggedTask?.status !== status"
+                class="border-2 border-dashed border-primary bg-primary/15 py-3 text-center text-xs font-bold text-primary transition-all"
+              >
+                วางที่นี่เพื่อย้ายไป "{{ t(`taskStatus.${status}`) }}"
+              </div>
+
+              <!-- Empty Column State -->
+              <div
+                v-if="columns[status].length === 0"
+                class="my-auto border border-dashed border-border/80 bg-surface/40 p-6 text-center text-xs text-text-muted"
+              >
+                <template v-if="status === 'done' && hideCompleted">
+                  <p class="font-semibold text-text">{{ t('task.hideCompletedTasks') }}</p>
+                  <button
+                    type="button"
+                    class="mt-1.5 inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                    @click="hideCompleted = false"
+                  >
+                    {{ t('task.showCompletedTasks') }} →
+                  </button>
+                </template>
+                <template v-else>
+                  <p>{{ t('task.emptyColumn') }}</p>
+                </template>
+              </div>
+
+              <!-- Task Cards -->
+              <div v-else class="flex flex-col gap-2.5">
+                <article
+                  v-for="task in columns[status].slice(0, visibleCount[status])"
+                  :key="task.id"
+                  :draggable="canMove(task)"
+                  class="group relative border border-border bg-surface p-3 shadow-card transition-all"
+                  :class="[
+                    task.status === 'done'
+                      ? 'border-l-[3px] border-l-success opacity-80 hover:opacity-100'
+                      : (PRIORITY_LEFT_BORDER[task.priority] ?? 'border-l-[3px] border-l-primary'),
+                    canMove(task) ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
+                    draggedTask?.id === task.id
+                      ? 'opacity-30 scale-[0.98] border-dashed border-primary ring-2 ring-primary/40'
+                      : 'hover:border-primary/60 hover:shadow-md'
+                  ]"
+                  @dragstart="onDragStart($event, task)"
+                  @dragend="onDragEnd"
+                  @click="taskModal.open(task.id)"
+                >
+                  <!-- Top Row: Title + Menu -->
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-start gap-2 min-w-0 flex-1">
+                      <AppIcon
+                        v-if="task.status === 'done'"
+                        name="check-circle"
+                        class="mt-0.5 h-3.5 w-3.5 shrink-0 text-success"
+                      />
+                      <div class="min-w-0 flex-1">
+                        <h3
+                          class="text-xs font-bold transition-colors group-hover:text-primary line-clamp-2 leading-snug"
+                          :class="task.status === 'done' ? 'line-through text-text-muted' : 'text-text'"
+                        >
+                          {{ task.title }}
+                        </h3>
+                        <p
+                          v-if="task.description && !compactCards"
+                          class="mt-1 text-[11px] text-text-muted line-clamp-2 leading-relaxed"
+                        >
+                          {{ task.description }}
+                        </p>
+                      </div>
+                    </div>
+
+                    <!-- More Menu -->
+                    <div class="relative shrink-0 flex items-center" @click.stop>
+                      <button
+                        v-if="canMove(task) || capabilities?.deleteTask"
+                        type="button"
+                        class="grid h-6 w-6 place-items-center text-text-muted/70 transition hover:bg-surface-alt hover:text-text"
+                        title="ตัวเลือกเพิ่มเติม"
+                        @click="activeMenuTaskId = activeMenuTaskId === task.id ? null : task.id"
+                      >
+                        <AppIcon name="more-horizontal" class="h-3.5 w-3.5" />
+                      </button>
+
+                      <div
+                        v-if="activeMenuTaskId === task.id"
+                        class="absolute right-0 top-full z-30 mt-1 w-44 border border-border bg-surface p-1 shadow-lg text-xs"
+                      >
+                        <p class="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-text-muted">
+                          ย้ายสถานะ
+                        </p>
+                        <button
+                          v-for="s in TASK_STATUSES"
+                          :key="s"
+                          type="button"
+                          :disabled="task.status === s"
+                          class="flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs transition hover:bg-surface-alt disabled:opacity-40"
+                          @click="moveTask(task, s); activeMenuTaskId = null"
+                        >
+                          <span class="h-2 w-2 rounded-full" :class="COLUMN_THEME[s].dot" />
+                          <span class="flex-1">{{ t(`taskStatus.${s}`) }}</span>
+                          <span v-if="task.status === s" class="text-[10px] text-primary font-bold">✓</span>
+                        </button>
+                        <template v-if="capabilities?.deleteTask">
+                          <hr class="my-1 border-border" />
+                          <button
+                            type="button"
+                            class="flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs text-danger hover:bg-danger/10 transition"
+                            @click="askDelete(task); activeMenuTaskId = null"
+                          >
+                            <AppIcon name="trash" class="h-3 w-3" />
+                            <span>{{ t('common.delete') }}</span>
+                          </button>
+                        </template>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Middle Row: Priority, Checklist, Comments, Due Date -->
+                  <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    <span
+                      class="border px-1.5 py-0.2 text-[10px] font-semibold"
+                      :class="PRIORITY_BADGE_CLASSES[task.priority] ?? 'border-border text-text-muted'"
+                    >
+                      {{ t(`taskPriority.${task.priority}`) }}
+                    </span>
+
+                    <span
+                      v-if="task.checklist_total > 0 && !compactCards"
+                      class="inline-flex items-center gap-1 border px-1.5 py-0.2 text-[10px] font-semibold"
+                      :class="task.checklist_done === task.checklist_total ? 'border-success/30 bg-success/10 text-success' : 'border-border bg-surface-alt text-text-muted'"
+                    >
+                      <AppIcon name="check" class="h-2.5 w-2.5" />
+                      {{ task.checklist_done }}/{{ task.checklist_total }}
+                    </span>
+
+                    <span
+                      v-if="task.comment_count > 0 && !compactCards"
+                      class="inline-flex items-center gap-1 border border-primary/20 bg-primary/10 px-1.5 py-0.2 text-[10px] font-bold text-primary"
+                    >
+                      <AppIcon name="chat" class="h-2.5 w-2.5" />
+                      {{ task.comment_count }}
+                    </span>
+
+                    <AppAvatar
+                      v-if="compactCards && task.assignee"
+                      :src="task.assignee.avatar_url"
+                      :name="task.assignee.display_name"
+                      size="h-5 w-5"
+                    />
+
+                    <span
+                      v-if="task.due_date"
+                      class="inline-flex items-center gap-1 text-[10px] ml-auto"
+                      :class="DUE_CLASSES[getDueStatus(task.due_date, new Date(), task.status === 'done')]"
+                    >
+                      <AppIcon name="calendar" class="h-3 w-3 opacity-70" />
+                      {{ formatDate(task.due_date) }}
+                    </span>
+                  </div>
+
+                  <!-- Bottom Row: Assignee + One-Click Quick Status Action Button -->
+                  <div v-if="!compactCards" class="mt-2.5 flex items-center justify-between gap-2 border-t border-border/50 pt-2">
+                    <div v-if="task.assignee" class="flex items-center gap-1.5 min-w-0 text-text-muted">
+                      <AppAvatar
+                        :src="task.assignee.avatar_url"
+                        :name="task.assignee.display_name"
+                        size="h-5 w-5"
+                      />
+                      <span class="truncate max-w-[100px] text-[11px] font-medium">{{ task.assignee.display_name }}</span>
+                    </div>
+                    <span v-else class="text-[11px] text-text-muted/60">
+                      {{ t('task.unassigned') }}
+                    </span>
+
+                    <!-- One-Click Quick Move Buttons (Stop propagation so it doesn't open modal) -->
+                    <div v-if="canMove(task)" class="flex items-center gap-1 shrink-0" @click.stop>
+                      <button
+                        v-if="task.status === 'todo'"
+                        type="button"
+                        class="inline-flex items-center gap-1 border border-warning/40 bg-warning/10 px-2 py-0.5 text-[10px] font-bold text-warning transition hover:bg-warning hover:text-primary-fg"
+                        @click="moveTask(task, 'in_progress')"
+                      >
+                        <AppIcon name="play" class="h-2.5 w-2.5" />
+                        <span>เริ่มทำ</span>
+                      </button>
+
+                      <template v-else-if="task.status === 'in_progress'">
+                        <button
+                          type="button"
+                          class="border border-border bg-surface-alt px-1.5 py-0.5 text-[10px] text-text-muted transition hover:text-text"
+                          title="ย้อนกลับเป็นรอดำเนินการ"
+                          @click="moveTask(task, 'todo')"
+                        >
+                          ←
+                        </button>
+                        <button
+                          type="button"
+                          class="inline-flex items-center gap-1 border border-success/40 bg-success/10 px-2 py-0.5 text-[10px] font-bold text-success transition hover:bg-success hover:text-primary-fg"
+                          @click="moveTask(task, 'done')"
+                        >
+                          <AppIcon name="check" class="h-2.5 w-2.5" />
+                          <span>เสร็จสิ้น</span>
+                        </button>
+                      </template>
+
+                      <button
+                        v-else-if="task.status === 'done'"
+                        type="button"
+                        class="border border-border bg-surface-alt px-2 py-0.5 text-[10px] font-medium text-text-muted transition hover:text-text"
+                        @click="moveTask(task, 'in_progress')"
+                      >
+                        ↩ ทำต่อ
+                      </button>
+                    </div>
+                  </div>
+                </article>
+
+                <div
+                  v-if="columns[status].length > PAGE_SIZE"
+                  class="flex items-center gap-2"
+                >
+                  <button
+                    v-if="visibleCount[status] < columns[status].length"
+                    type="button"
+                    class="flex-1 border border-border bg-surface py-1.5 text-center text-xs font-semibold text-text-muted transition hover:bg-surface-alt hover:text-text"
+                    @click="visibleCount[status] += PAGE_SIZE"
+                  >
+                    ดูเพิ่ม ({{ Math.min(visibleCount[status], columns[status].length) }}/{{ columns[status].length }})
+                  </button>
+                  <button
+                    v-if="visibleCount[status] > PAGE_SIZE"
+                    type="button"
+                    class="border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-text-muted transition hover:bg-surface-alt hover:text-text"
+                    @click="visibleCount[status] = PAGE_SIZE"
+                  >
+                    ย่อ
+                  </button>
                 </div>
               </div>
 
-              <!-- Row 2: Description -->
-              <div>
-                <label class="mb-2 flex items-center gap-1.5 text-sm font-semibold text-text">
-                  <AppIcon name="edit" class="h-4 w-4 text-primary" />
-                  รายละเอียด
-                </label>
-                <textarea
-                  v-model="newDescription"
-                  rows="4"
-                  placeholder="อธิบายรายละเอียดของงาน เช่น สิ่งที่ต้องทำ / หมายเหตุเพิ่มเติม..."
-                  class="w-full rounded-xl border border-border bg-surface px-4 py-3 text-sm text-text focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                ></textarea>
-                <p class="mt-1 text-right text-xs text-text-muted">{{ newDescription.length }}/1000</p>
-              </div>
+            </div>
+          </section>
+        </div>
 
-              <!-- Row 3: Assignee, Due Date, Priority -->
-              <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-                <div>
-                  <label class="mb-2 flex items-center gap-1.5 text-sm font-semibold text-text">
-                    <AppIcon name="user" class="h-4 w-4 text-text-muted" />
-                    ผู้รับผิดชอบ
-                  </label>
-                  <AppSelect
-                    v-model="newAssignee"
-                    :options="assigneeOptions"
-                    :placeholder="t('task.unassigned')"
-                  />
+        <!-- ======================================================= -->
+        <!-- VIEW 2: LIST VIEW (Fast Status Management)              -->
+        <!-- ======================================================= -->
+        <div v-else class="mt-4 border border-border bg-surface shadow-card">
+          <div
+            v-if="filteredTasks.length === 0"
+            class="p-12 text-center text-xs text-text-muted"
+          >
+            {{ t('task.emptyColumn') }}
+          </div>
+
+          <div v-else class="divide-y divide-border">
+            <div
+              v-for="task in filteredTasks"
+              :key="task.id"
+              class="group flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition hover:bg-surface-alt/40 cursor-pointer"
+              @click="taskModal.open(task.id)"
+            >
+              <div class="flex min-w-0 flex-1 items-center gap-3">
+                <div @click.stop>
+                  <select
+                    v-if="canMove(task)"
+                    :value="task.status"
+                    class="h-7 border px-2 text-[11px] font-semibold focus:border-primary focus:outline-hidden"
+                    :class="
+                      task.status === 'done'
+                        ? 'border-success/40 bg-success/10 text-success'
+                        : task.status === 'in_progress'
+                          ? 'border-warning/40 bg-warning/10 text-warning'
+                          : 'border-info/40 bg-info/10 text-info'
+                    "
+                    @change="moveTask(task, ($event.target as HTMLSelectElement).value as TaskStatus)"
+                  >
+                    <option v-for="s in TASK_STATUSES" :key="s" :value="s" class="bg-surface text-text">
+                      {{ t(`taskStatus.${s}`) }}
+                    </option>
+                  </select>
+                  <span
+                    v-else
+                    class="inline-flex h-7 items-center border px-2.5 text-[11px] font-semibold"
+                    :class="
+                      task.status === 'done'
+                        ? 'border-success/40 bg-success/10 text-success'
+                        : task.status === 'in_progress'
+                          ? 'border-warning/40 bg-warning/10 text-warning'
+                          : 'border-info/40 bg-info/10 text-info'
+                    "
+                  >
+                    {{ t(`taskStatus.${task.status}`) }}
+                  </span>
                 </div>
-                <div>
-                  <label class="mb-2 flex items-center gap-1.5 text-sm font-semibold text-text">
-                    <AppIcon name="calendar" class="h-4 w-4 text-text-muted" />
-                    กำหนดวันที่เสร็จสิ้น
-                  </label>
-                  <AppDatePicker v-model="newDueDate" placeholder="วว / ดด / ปปปป" />
-                </div>
-                <div>
-                  <label class="mb-2 flex items-center gap-1.5 text-sm font-semibold text-text">
-                    <AppIcon name="trending-up" class="h-4 w-4 text-text-muted" />
-                    ความสำคัญ
-                  </label>
-                  <div class="flex gap-2">
-                    <button type="button" @click="newPriority='low'" class="flex-1 rounded-xl border px-2 py-2 text-xs font-medium transition" :class="newPriority==='low' ? 'border-primary bg-primary/10 text-primary' : 'border-border text-text-muted hover:bg-surface-alt'">ต่ำ</button>
-                    <button type="button" @click="newPriority='medium'" class="flex-1 rounded-xl border px-2 py-2 text-xs font-medium transition" :class="newPriority==='medium' ? 'border-primary bg-primary/10 text-primary' : 'border-border text-text-muted hover:bg-surface-alt'">ปกติ</button>
-                    <button type="button" @click="newPriority='high'" class="flex-1 rounded-xl border px-2 py-2 text-xs font-medium transition" :class="newPriority==='high' ? 'border-danger bg-danger/10 text-danger' : 'border-border text-text-muted hover:bg-surface-alt'">สูง</button>
+
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h3
+                      class="truncate text-xs font-bold transition group-hover:text-primary"
+                      :class="task.status === 'done' ? 'line-through text-text-muted' : 'text-text'"
+                    >
+                      {{ task.title }}
+                    </h3>
+                    <span
+                      class="border px-1.5 py-0.2 text-[10px] font-semibold"
+                      :class="PRIORITY_BADGE_CLASSES[task.priority] ?? 'border-border text-text-muted'"
+                    >
+                      {{ t(`taskPriority.${task.priority}`) }}
+                    </span>
+                    <span
+                      v-if="task.checklist_total > 0"
+                      class="inline-flex items-center gap-1 border border-border bg-surface-alt px-1.5 py-0.2 text-[10px] text-text-muted"
+                    >
+                      <AppIcon name="check" class="h-2.5 w-2.5" />
+                      {{ task.checklist_done }}/{{ task.checklist_total }}
+                    </span>
+                    <span
+                      v-if="task.comment_count > 0"
+                      class="inline-flex items-center gap-1 border border-primary/20 bg-primary/10 px-1.5 py-0.2 text-[10px] font-bold text-primary"
+                    >
+                      <AppIcon name="chat" class="h-2.5 w-2.5" />
+                      {{ task.comment_count }}
+                    </span>
                   </div>
                 </div>
               </div>
 
-              <!-- Row 4: Status -->
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div>
-                  <label class="mb-2 flex items-center gap-1.5 text-sm font-semibold text-text">
-                    <AppIcon name="clock" class="h-4 w-4 text-text-muted" />
-                    สถานะ
-                  </label>
-                  <AppSelect
-                    v-model="newStatus"
-                    :options="[{value:'todo', label:'รอดำเนินการ'}, {value:'in_progress', label:'กำลังดำเนินการ'}, {value:'done', label:'เสร็จสิ้น'}]"
+              <div class="flex items-center gap-4 text-xs">
+                <span
+                  v-if="task.due_date"
+                  class="inline-flex items-center gap-1 text-[11px]"
+                  :class="DUE_CLASSES[getDueStatus(task.due_date, new Date(), task.status === 'done')]"
+                >
+                  <AppIcon name="calendar" class="h-3 w-3 opacity-70" />
+                  {{ formatDate(task.due_date) }}
+                </span>
+
+                <div v-if="task.assignee" class="flex items-center gap-1.5 text-text-muted">
+                  <AppAvatar
+                    :src="task.assignee.avatar_url"
+                    :name="task.assignee.display_name"
+                    size="h-5 w-5"
                   />
+                  <span class="hidden sm:inline max-w-[100px] truncate text-[11px]">{{ task.assignee.display_name }}</span>
                 </div>
-              </div>
-            </div>
+                <span v-else class="hidden sm:inline text-[11px] text-text-muted/60">
+                  {{ t('task.unassigned') }}
+                </span>
 
-            <hr class="my-6 border-border" />
-
-            <div class="flex items-center justify-between">
-              <p class="text-xs text-text-muted flex items-center gap-1.5">
-                <AppIcon name="info" class="h-4 w-4" />
-                หลังจากสร้างงานแล้ว คุณสามารถดูรายละเอียดและติดตามความคืบหน้าได้ในหน้าโปรเจกต์
-              </p>
-              <div class="flex items-center gap-3">
-                <button type="button" class="rounded-xl border border-border px-5 py-2.5 text-sm font-medium text-text-muted transition hover:bg-surface-alt" @click="cancelForm">
-                  ยกเลิก
-                </button>
-                <button type="submit" :disabled="creating || !newTitle.trim()" class="inline-flex items-center gap-1.5 rounded-xl bg-primary px-5 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover disabled:opacity-60">
-                  <AppIcon name="plus" class="h-4 w-4" />
-                  {{ creating ? t('common.loading') : 'สร้างงาน' }}
-                </button>
-              </div>
-            </div>
-          </form>
-
-          <!-- Right Sidebar -->
-          <div class="space-y-6 hidden lg:block">
-            
-            <!-- Tips -->
-            <div class="rounded-3xl bg-surface p-5 shadow-sm border border-border">
-              <h3 class="mb-4 flex items-center gap-1.5 text-sm font-semibold text-primary">
-                <AppIcon name="help" class="h-4 w-4" /> เคล็ดลับการสร้างงาน
-              </h3>
-              <ul class="space-y-3 text-sm text-text-muted">
-                <li class="flex gap-2"><AppIcon name="check" class="h-4 w-4 shrink-0 text-primary" /> ตั้งชื่องานให้ชัดเจนและเข้าใจง่าย</li>
-                <li class="flex gap-2"><AppIcon name="check" class="h-4 w-4 shrink-0 text-primary" /> ระบุผู้รับผิดชอบและกำหนดวันที่ให้ชัดเจน</li>
-                <li class="flex gap-2"><AppIcon name="check" class="h-4 w-4 shrink-0 text-primary" /> จัดหมวดหมู่และค้นหาได้ง่าย</li>
-                <li class="flex gap-2"><AppIcon name="check" class="h-4 w-4 shrink-0 text-primary" /> อัปเดตสถานะเมื่อมีความคืบหน้า</li>
-              </ul>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Board View -->
-      <div v-else>
-      <div class="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <button
-            type="button"
-            class="text-sm text-text-muted hover:text-text transition-colors flex items-center gap-1"
-            @click="useRouter().options.history.state.back ? useRouter().back() : useRouter().push(`/workspaces/${data?.project.workspace_id}`)"
-          >
-            <AppIcon name="chevron-left" class="h-4 w-4" /> ย้อนกลับ
-          </button>
-          <h1 class="mt-1 text-2xl font-bold text-text">{{ data.project.name }}</h1>
-          <p v-if="data.project.description" class="mt-1 max-w-xl text-sm text-text-muted">
-            {{ data.project.description }}
-          </p>
-        </div>
-        <button
-          v-if="capabilities?.createTask"
-          type="button"
-          class="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover"
-          @click="openForm"
-        >
-          <AppIcon name="plus" class="h-4 w-4" />
-          {{ t('task.create') }}
-        </button>
-      </div>
-
-      <p v-if="errorMsg && !showForm" class="mt-2 text-sm text-danger">{{ errorMsg }}</p>
-
-      <!-- Status summary cards -->
-      <div class="mt-8 grid gap-4 grid-cols-2 md:grid-cols-4">
-        <div class="flex items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 shadow-sm">
-          <div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-surface-alt">
-            <AppIcon name="tasks" class="h-5 w-5 text-text-muted" />
-          </div>
-          <div class="flex-1">
-            <p class="text-sm font-semibold text-text">ทั้งหมด</p>
-          </div>
-          <span class="text-lg font-bold text-text">{{ data?.tasks.length ?? 0 }}</span>
-        </div>
-        <div class="flex items-center gap-3 rounded-2xl border border-primary/20 bg-primary/5 px-4 py-3 shadow-sm">
-          <div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10">
-            <AppIcon name="circle" class="h-5 w-5 text-primary" />
-          </div>
-          <div class="flex-1">
-            <p class="text-sm font-semibold text-primary">{{ t('taskStatus.todo') }}</p>
-          </div>
-          <span class="text-lg font-bold text-primary">{{ columns.todo.length }}</span>
-        </div>
-        <div class="flex items-center gap-3 rounded-2xl border border-warning/20 bg-warning/5 px-4 py-3 shadow-sm">
-          <div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-warning/10">
-            <AppIcon name="play" class="h-5 w-5 text-warning" />
-          </div>
-          <div class="flex-1">
-            <p class="text-sm font-semibold text-warning">{{ t('taskStatus.in_progress') }}</p>
-          </div>
-          <span class="text-lg font-bold text-warning">{{ columns.in_progress.length }}</span>
-        </div>
-        <div class="flex items-center gap-3 rounded-2xl border border-success/20 bg-success/5 px-4 py-3 shadow-sm">
-          <div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-success/10">
-            <AppIcon name="check-circle" class="h-5 w-5 text-success" />
-          </div>
-          <div class="flex-1">
-            <p class="text-sm font-semibold text-success">{{ t('taskStatus.done') }}</p>
-          </div>
-          <span class="text-lg font-bold text-success">{{ columns.done.length }}</span>
-        </div>
-      </div>
-
-      <!-- Filters -->
-      <div class="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-surface p-2 shadow-sm border border-border">
-        <div class="flex items-center gap-2 px-2 flex-1 min-w-[200px]">
-          <AppIcon name="search" class="h-5 w-5 text-text-muted shrink-0" />
-          <input v-model="searchQuery" type="text" :placeholder="t('task.searchPlaceholder')" class="bg-transparent text-sm focus:outline-none w-full text-text" />
-        </div>
-        <div class="flex items-center gap-2 flex-wrap shrink-0 pr-2">
-          <div class="w-40">
-            <AppSelect v-model="filterAssignee" :options="filterAssigneeOptions" icon="user" />
-          </div>
-          <div class="w-44">
-            <AppSelect v-model="filterPriority" :options="filterPriorityOptions" icon="flag" />
-          </div>
-        </div>
-      </div>
-
-      <div class="mt-6 grid gap-6 md:grid-cols-3">
-        <section
-          v-for="status in TASK_STATUSES"
-          :key="status"
-          class="flex flex-col gap-4 rounded-3xl bg-surface-alt/40 p-4"
-        >
-          <div class="flex items-center justify-between px-1">
-            <h2 class="flex items-center gap-2 text-base font-bold text-text">
-              <AppIcon v-if="status === 'todo'" name="circle" class="h-5 w-5 text-primary" />
-              <AppIcon v-else-if="status === 'in_progress'" name="play" class="h-5 w-5 text-warning" />
-              <AppIcon v-else-if="status === 'done'" name="check-circle" class="h-5 w-5 text-success" />
-              {{ t(`taskStatus.${status}`) }}
-              <span class="rounded-full bg-surface px-2.5 py-0.5 text-sm font-semibold text-text shadow-sm">
-                {{ columns[status].length }}
-              </span>
-            </h2>
-            <button v-if="columns[status].length > 5 && !expandedColumns[status]" class="text-xs font-medium text-primary hover:underline" @click="expandedColumns[status] = true">ดูทั้งหมด &rarr;</button>
-            <button v-if="columns[status].length > 5 && expandedColumns[status]" class="text-xs font-medium text-primary hover:underline" @click="expandedColumns[status] = false">ซ่อน &larr;</button>
-          </div>
-
-          <p v-if="columns[status].length === 0" class="mt-2 px-2 text-sm text-text-muted text-center py-8">
-            {{ t('task.emptyColumn') }}
-          </p>
-
-          <div v-else class="flex flex-col gap-3">
-            <article
-              v-for="task in (expandedColumns[status] ? columns[status] : columns[status].slice(0, 5))"
-              :key="task.id"
-              class="group relative rounded-2xl border border-border bg-surface p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md cursor-pointer"
-              @click="taskModal.open(task.id)"
-            >
-              <!-- Card Header -->
-              <div class="flex items-start gap-3">
-                <button type="button" class="mt-0.5 shrink-0 text-text-muted hover:text-primary transition" @click.stop="taskModal.open(task.id)">
-                  <AppIcon :name="status === 'done' ? 'check-circle' : 'circle'" class="h-5 w-5" :class="status === 'done' ? 'text-success' : ''" />
-                </button>
-                <div class="flex-1 min-w-0">
-                  <h3 class="font-bold text-text truncate group-hover:text-primary transition-colors">
-                    {{ task.title }}
-                  </h3>
-                  <p class="mt-1 text-xs text-text-muted line-clamp-2 leading-relaxed">
-                    {{ task.description || 'ไม่มีรายละเอียดเพิ่มเติม' }}
-                  </p>
-                </div>
-                <!-- Delete Button (appears on hover) -->
                 <button
                   v-if="capabilities?.deleteTask"
                   type="button"
-                  class="shrink-0 rounded-xl bg-surface-alt p-1.5 opacity-0 transition group-hover:opacity-100 hover:bg-danger/10 hover:text-danger text-text-muted"
-                  :aria-label="t('common.delete')"
+                  class="p-1 text-text-muted transition hover:text-danger"
+                  :title="t('common.delete')"
                   @click.stop="askDelete(task)"
                 >
-                  <AppIcon name="trash" class="h-4 w-4" />
+                  <AppIcon name="trash" class="h-3.5 w-3.5" />
                 </button>
               </div>
-
-              <!-- Type Badge -->
-              <div class="mt-3 flex">
-                <span class="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-[10px] font-semibold text-text-muted">
-                  {{ t(`taskType.${task.type}`) }}
-                </span>
-              </div>
-
-              <hr class="my-3 border-border" />
-
-              <!-- Card Footer -->
-              <div class="flex items-center justify-between gap-2 text-xs">
-                <div class="flex items-center gap-3">
-                  <span
-                    v-if="task.due_date"
-                    class="flex items-center gap-1 font-medium"
-                    :class="DUE_CLASSES[getDueStatus(task.due_date, new Date(), task.status === 'done')]"
-                  >
-                    <AppIcon name="calendar" class="h-3.5 w-3.5 opacity-70" />
-                    {{ formatDate(task.due_date) }}
-                  </span>
-                  <div v-if="task.assignee" class="flex items-center gap-1.5 text-text-muted">
-                    <AppAvatar :src="task.assignee.avatar_url" :name="task.assignee.display_name" size="h-5 w-5" />
-                    <span class="truncate max-w-[80px]">{{ task.assignee.display_name }}</span>
-                  </div>
-                </div>
-                <span
-                  class="rounded-lg border px-2 py-0.5 font-semibold"
-                  :class="[
-                    task.priority === 'low' ? 'border-success/30 bg-success/5 text-success' : '',
-                    task.priority === 'medium' ? 'border-warning/30 bg-warning/5 text-warning' : '',
-                    task.priority === 'high' ? 'border-danger/30 bg-danger/5 text-danger' : '',
-                    task.priority === 'critical' ? 'border-priority-critical/30 bg-priority-critical/5 text-priority-critical' : ''
-                  ]"
-                >
-                  {{ t(`taskPriority.${task.priority}`) }}
-                </span>
-              </div>
-            </article>
+            </div>
           </div>
-          
-          <button v-if="columns[status].length > 5 && !expandedColumns[status]" type="button" class="mt-2 w-full rounded-xl bg-surface-alt py-2.5 text-sm font-semibold text-text-muted transition hover:bg-surface-alt/80 hover:text-text" @click="expandedColumns[status] = true">
-            ดูทั้งหมด ({{ columns[status].length }}) &rsaquo;
-          </button>
-          <button v-if="columns[status].length > 5 && expandedColumns[status]" type="button" class="mt-2 w-full rounded-xl bg-surface-alt py-2.5 text-sm font-semibold text-text-muted transition hover:bg-surface-alt/80 hover:text-text" @click="expandedColumns[status] = false">
-            ซ่อน &lsaquo;
-          </button>
-        </section>
-      </div>
+        </div>
       </div>
     </template>
 
-
-
-    <!-- Delete task confirmation -->
-    <AppModal :show="!!taskToDelete" max-width="max-w-sm" @close="taskToDelete = null">
-      <div v-if="taskToDelete" class="text-center">
-        <span class="mx-auto grid h-14 w-14 place-items-center rounded-full bg-danger/10 text-danger">
-          <AppIcon name="trash" class="h-6 w-6" />
-        </span>
-        <h2 class="mt-4 text-lg font-bold text-text">{{ t('task.deleteTitle') }}</h2>
-        <p class="mt-2 text-sm text-text-muted">
-          {{ t('task.deleteConfirm', { title: taskToDelete.title }) }}
-        </p>
-        <div class="mt-6 flex justify-center gap-3">
+    <!-- Create Task Modal -->
+    <AppModal :show="showForm" max-width="max-w-xl" @close="cancelForm">
+      <div>
+        <div class="flex items-center justify-between border-b border-border pb-3">
+          <div class="flex items-center gap-2">
+            <span class="grid h-8 w-8 place-items-center bg-primary text-primary-fg shadow-xs">
+              <AppIcon name="plus" class="h-4 w-4" />
+            </span>
+            <div>
+              <h2 class="text-base font-bold text-text">{{ t('task.create') }}</h2>
+              <p class="text-[11px] text-text-muted">{{ data?.project?.name }}</p>
+            </div>
+          </div>
           <button
             type="button"
-            class="flex-1 rounded-xl border border-border px-4 py-2.5 text-sm font-medium text-text-muted transition hover:text-text"
+            class="p-1 text-text-muted hover:text-text transition"
+            @click="cancelForm"
+          >
+            <AppIcon name="x" class="h-4 w-4" />
+          </button>
+        </div>
+
+        <form class="mt-3.5 space-y-3" @submit.prevent="createTask">
+          <div class="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-2.5">
+            <div>
+              <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
+                ชื่องาน <span class="text-danger">*</span>
+              </label>
+              <input
+                ref="titleInput"
+                v-model="newTitle"
+                type="text"
+                maxlength="200"
+                placeholder="เช่น ปรับปรุงหน้าโปรเจกต์"
+                class="h-9 w-full border border-border bg-surface px-2.5 text-xs text-text placeholder:text-text-muted/60 transition focus:border-primary focus:outline-hidden"
+                @keyup.esc="cancelForm"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
+                {{ t('task.type') }}
+              </label>
+              <AppSelect
+                v-model="newType"
+                :options="typeOptions"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
+              {{ t('task.description') }}
+            </label>
+            <textarea
+              v-model="newDescription"
+              rows="2"
+              maxlength="1000"
+              :placeholder="t('task.descriptionPlaceholder')"
+              class="w-full border border-border bg-surface p-2 text-xs text-text placeholder:text-text-muted/60 transition focus:border-primary focus:outline-hidden resize-none"
+            ></textarea>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
+                {{ t('task.assignee') }}
+              </label>
+              <AppSelect
+                v-model="newAssignee"
+                :options="assigneeOptions"
+                :placeholder="t('task.unassigned')"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
+                {{ t('task.dueDate') }}
+              </label>
+              <AppDatePicker v-model="newDueDate" placeholder="เลือกวันส่ง..." />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
+                {{ t('task.status') }}
+              </label>
+              <AppSelect
+                v-model="newStatus"
+                :options="statusOptions"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
+              {{ t('task.priority') }}
+            </label>
+            <div class="grid grid-cols-4 gap-1.5">
+              <button
+                type="button"
+                class="h-8 border text-xs font-semibold uppercase tracking-wider transition"
+                :class="newPriority === 'low' ? 'border-success bg-success/10 text-success' : 'border-border text-text-muted hover:bg-surface-alt'"
+                @click="newPriority = 'low'"
+              >
+                {{ t('taskPriority.low') }}
+              </button>
+              <button
+                type="button"
+                class="h-8 border text-xs font-semibold uppercase tracking-wider transition"
+                :class="newPriority === 'medium' ? 'border-warning bg-warning/10 text-warning' : 'border-border text-text-muted hover:bg-surface-alt'"
+                @click="newPriority = 'medium'"
+              >
+                {{ t('taskPriority.medium') }}
+              </button>
+              <button
+                type="button"
+                class="h-8 border text-xs font-semibold uppercase tracking-wider transition"
+                :class="newPriority === 'high' ? 'border-danger bg-danger/10 text-danger' : 'border-border text-text-muted hover:bg-surface-alt'"
+                @click="newPriority = 'high'"
+              >
+                {{ t('taskPriority.high') }}
+              </button>
+              <button
+                type="button"
+                class="h-8 border text-xs font-semibold uppercase tracking-wider transition"
+                :class="newPriority === 'critical' ? 'border-priority-critical bg-priority-critical/10 text-priority-critical' : 'border-border text-text-muted hover:bg-surface-alt'"
+                @click="newPriority = 'critical'"
+              >
+                {{ t('taskPriority.critical') }}
+              </button>
+            </div>
+          </div>
+
+          <p v-if="errorMsg" class="border border-danger/30 bg-danger/10 p-2 text-xs text-danger">
+            {{ errorMsg }}
+          </p>
+
+          <div class="mt-3 flex items-center justify-end gap-2 border-t border-border pt-3">
+            <button
+              type="button"
+              class="border border-border bg-surface px-4 py-2 text-xs font-semibold uppercase tracking-wider text-text-muted transition hover:bg-surface-alt hover:text-text"
+              @click="cancelForm"
+            >
+              {{ t('common.cancel') }}
+            </button>
+            <button
+              type="submit"
+              :disabled="creating || !newTitle.trim()"
+              class="inline-flex items-center gap-1.5 bg-primary px-4 py-2 text-xs font-semibold uppercase tracking-wider text-primary-fg shadow-xs transition hover:bg-primary-hover disabled:opacity-50"
+            >
+              <AppIcon name="plus" class="h-3.5 w-3.5" />
+              <span>{{ creating ? t('common.loading') : t('task.create') }}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </AppModal>
+
+    <!-- Delete task confirmation modal -->
+    <AppModal :show="!!taskToDelete" max-width="max-w-sm" @close="taskToDelete = null">
+      <div v-if="taskToDelete" class="text-center">
+        <span class="mx-auto grid h-12 w-12 place-items-center bg-danger/10 text-danger">
+          <AppIcon name="trash" class="h-6 w-6" />
+        </span>
+        <h2 class="mt-3 text-base font-bold text-text">{{ t('task.deleteTitle') }}</h2>
+        <p class="mt-1.5 text-xs text-text-muted leading-relaxed">
+          {{ t('task.deleteConfirm', { title: taskToDelete.title }) }}
+        </p>
+        <div class="mt-5 flex justify-center gap-2">
+          <button
+            type="button"
+            class="flex-1 border border-border bg-surface px-4 py-2 text-xs font-semibold uppercase tracking-wider text-text-muted transition hover:bg-surface-alt hover:text-text"
             @click="taskToDelete = null"
           >
             {{ t('common.cancel') }}
@@ -662,10 +1183,10 @@ const STATUS_DOT: Record<TaskStatus, string> = {
           <button
             type="button"
             :disabled="deleting"
-            class="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-danger px-4 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:opacity-90 disabled:opacity-60"
+            class="flex-1 inline-flex items-center justify-center gap-1.5 bg-danger px-4 py-2 text-xs font-semibold uppercase tracking-wider text-primary-fg shadow-xs transition hover:opacity-90 disabled:opacity-50"
             @click="confirmDelete"
           >
-            <AppIcon name="trash" class="h-4 w-4" />
+            <AppIcon name="trash" class="h-3.5 w-3.5" />
             {{ deleting ? t('common.loading') : t('common.delete') }}
           </button>
         </div>

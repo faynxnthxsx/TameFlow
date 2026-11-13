@@ -1,13 +1,17 @@
 <script setup lang="ts">
+import { formatDate as _formatDate, initials } from '~/utils/dates'
+import { ROLE_BADGE_CLASSES } from '~/utils/permissions'
+
 const { t, locale } = useI18n()
 const store = useWorkspacesStore()
+const toast = useToast()
 
+const search = ref('')
 const newName = ref('')
 const creating = ref(false)
 const showForm = ref(false)
 const nameInput = ref<HTMLInputElement | null>(null)
 const view = ref<'grid' | 'list'>('grid')
-const toast = useToast()
 
 function openForm() {
   showForm.value = true
@@ -19,10 +23,14 @@ function cancelForm() {
   newName.value = ''
 }
 
-const { pending } = await useAsyncData('workspaces', async () => {
-  await store.fetchWorkspaces()
-  return true
-}, { lazy: true })
+const { pending } = await useAsyncData(
+  'workspaces',
+  async () => {
+    await store.fetchWorkspaces()
+    return true
+  },
+  { lazy: true }
+)
 
 async function create() {
   const name = newName.value.trim()
@@ -31,7 +39,8 @@ async function create() {
   try {
     const id = await store.createWorkspace(name)
     newName.value = ''
-    toast.success(t('workspace.createSubtitle')) // Just a success message placeholder
+    showForm.value = false
+    toast.success('สร้างทีมสำเร็จ')
     await navigateTo(`/workspaces/${id}`)
   } catch {
     toast.error(t('error.generic'))
@@ -40,297 +49,295 @@ async function create() {
   }
 }
 
-import { formatDate as _formatDate, formatDateTime as _formatDateTime, initials } from '~/utils/dates'
-import { ROLE_BADGE_CLASSES } from '~/utils/permissions'
-
 const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
-const formatDateTime = (iso?: string | null) => _formatDateTime(iso, locale.value)
 
-// A cohesive cool-tone gradient per card (blue / violet / cyan brand tokens
-// only — no clashing warm colors), stable per workspace id. The logo tile
-// reuses the same gradient so each card reads as one unit.
-const COVER_GRADIENTS = [
-  'from-primary to-info',
-  'from-info to-primary',
-  'from-primary to-info',
-  'from-info to-primary'
-]
-function hash(id: string) {
-  let h = 0
-  for (const c of id) h = (h + c.charCodeAt(0)) % 997
-  return h
-}
-function cover(id: string) {
-  return COVER_GRADIENTS[hash(id) % COVER_GRADIENTS.length]
-}
-
+const filteredWorkspaces = computed(() => {
+  const list = store.workspaces ?? []
+  if (!search.value.trim()) return list
+  const q = search.value.trim().toLowerCase()
+  return list.filter((w) => w.name.toLowerCase().includes(q))
+})
 </script>
 
 <template>
-  <div class="mx-auto max-w-7xl">
-    <!-- Header + toolbar -->
-    <div class="flex flex-wrap items-start justify-between gap-4">
+  <div class="mx-auto max-w-6xl">
+    <!-- Header + Controls in one clean row -->
+    <div class="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
       <div>
         <div class="flex items-center gap-2.5">
-          <h1 class="text-2xl font-bold text-text">{{ t('workspace.listTitle') }}</h1>
+          <h1 class="text-2xl font-bold tracking-tight text-text">{{ t('workspace.listTitle') }}</h1>
           <span
             v-if="store.loaded && store.workspaces.length"
-            class="grid h-6 min-w-6 place-items-center rounded-full bg-primary/10 px-2 text-sm font-semibold text-primary"
+            class="border border-primary/20 bg-primary/10 px-2 py-0.2 text-xs font-bold text-primary"
           >
             {{ store.workspaces.length }}
           </span>
         </div>
-        <p class="mt-1 text-sm text-text-muted">{{ t('workspace.subtitle') }}</p>
+        <p class="mt-0.5 text-xs text-text-muted">{{ t('workspace.subtitle') }}</p>
       </div>
 
-      <div class="flex rounded-xl border border-border bg-surface p-1">
-        <button
-          type="button"
-          :title="t('workspace.gridView')"
-          class="grid h-8 w-8 place-items-center rounded-lg transition"
-          :class="view === 'grid' ? 'bg-primary/10 text-primary' : 'text-text-muted hover:text-text'"
-          @click="view = 'grid'"
-        >
-          <AppIcon name="dashboard" class="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          :title="t('workspace.listView')"
-          class="grid h-8 w-8 place-items-center rounded-lg transition"
-          :class="view === 'list' ? 'bg-primary/10 text-primary' : 'text-text-muted hover:text-text'"
-          @click="view = 'list'"
-        >
-          <AppIcon name="menu" class="h-4 w-4" />
-        </button>
-      </div>
-    </div>
-
-    <p v-if="pending && !store.loaded" class="mt-8 text-text-muted">{{ t('common.loading') }}</p>
-
-    <!-- Empty state -->
-    <div
-      v-else-if="store.workspaces.length === 0"
-      class="mt-8 flex flex-col items-center gap-4 rounded-2xl border border-dashed border-border p-12 text-center"
-    >
-      <span class="grid h-14 w-14 place-items-center rounded-2xl bg-primary/10 text-primary">
-        <AppIcon name="workspace" class="h-7 w-7" />
-      </span>
-      <p class="text-text-muted">{{ t('workspace.empty') }}</p>
-      <button
-        type="button"
-        class="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover"
-        @click="openForm"
-      >
-        <AppIcon name="plus" class="h-4 w-4" />
-        {{ t('workspace.create') }}
-      </button>
-    </div>
-
-    <!-- Grid view -->
-    <div v-else-if="view === 'grid'" class="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
-      <NuxtLink
-        v-for="ws in store.workspaces"
-        :key="ws.id"
-        :to="`/workspaces/${ws.id}`"
-        class="group flex flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-card transition hover:-translate-y-0.5 hover:border-primary hover:shadow-md"
-      >
-        <!-- Cover -->
-        <div class="h-16 bg-gradient-to-br" :class="cover(ws.id)" />
-
-        <div class="flex flex-1 flex-col px-5 pb-5 pt-4">
-          <!-- Logo tile (nudged up onto the cover as a floating badge) + name -->
-          <div class="flex items-center gap-3">
-            <span
-              class="grid h-14 w-14 shrink-0 -translate-y-8 place-items-center rounded-2xl bg-gradient-to-br text-lg font-bold text-primary-fg shadow-card ring-4 ring-surface"
-              :class="cover(ws.id)"
-            >
-              {{ initials(ws.name) }}
-            </span>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2">
-                <p class="truncate font-semibold text-text">{{ ws.name }}</p>
-                <span
-                  class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
-                  :class="ROLE_BADGE_CLASSES[ws.role]"
-                >
-                  {{ t(`role.${ws.role}`) }}
-                </span>
-              </div>
-              <p class="mt-0.5 text-xs text-text-muted">
-                {{ t('workspace.createdAt') }} {{ formatDate(ws.createdAt) }}
-              </p>
-            </div>
-          </div>
-
-          <!-- Member avatar stack -->
-          <div class="mt-4 flex items-center">
-            <div class="flex -space-x-2">
-              <template v-for="m in ws.memberAvatars.slice(0, 4)" :key="m.id">
-                <img
-                  v-if="m.avatar"
-                  :src="m.avatar"
-                  :alt="m.name"
-                  class="h-8 w-8 rounded-full object-cover ring-2 ring-surface"
-                />
-                <span
-                  v-else
-                  class="grid h-8 w-8 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary ring-2 ring-surface"
-                >
-                  {{ initials(m.name) }}
-                </span>
-              </template>
-            </div>
-            <span
-              v-if="ws.memberCount > 4"
-              class="ml-2 text-xs font-medium text-text-muted"
-            >
-              +{{ ws.memberCount - 4 }}
-            </span>
-          </div>
-
-          <!-- Stats -->
-          <div class="mt-auto grid grid-cols-4 gap-2 border-t border-border pt-4">
-            <div class="flex flex-col gap-0.5">
-              <span class="flex items-center gap-1 text-sm font-semibold text-text">
-                <AppIcon name="members" class="h-3.5 w-3.5 text-text-muted" />{{ ws.memberCount }}
-              </span>
-              <span class="text-xs text-text-muted">{{ t('workspace.members') }}</span>
-            </div>
-            <div class="flex flex-col gap-0.5">
-              <span class="flex items-center gap-1 text-sm font-semibold text-text">
-                <AppIcon name="projects" class="h-3.5 w-3.5 text-text-muted" />{{ ws.projectCount }}
-              </span>
-              <span class="text-xs text-text-muted">{{ t('workspace.projects') }}</span>
-            </div>
-            <div class="flex flex-col gap-0.5">
-              <span class="flex items-center gap-1 text-sm font-semibold text-text">
-                <AppIcon name="tasks" class="h-3.5 w-3.5 text-text-muted" />{{ ws.taskCount }}
-              </span>
-              <span class="text-xs text-text-muted">{{ t('workspace.tasks') }}</span>
-            </div>
-            <div class="flex flex-col gap-0.5">
-              <span class="flex items-center gap-1 text-sm font-semibold text-text">
-                <span
-                  class="h-3.5 w-3.5 rounded-full"
-                  :style="{ background: `conic-gradient(var(--tf-color-primary) ${ws.progress}%, var(--tf-color-border) 0)` }"
-                />{{ ws.progress }}%
-              </span>
-              <span class="text-xs text-text-muted">{{ t('workspace.progress') }}</span>
-            </div>
-          </div>
-
-          <p class="mt-4 border-t border-border pt-3 text-xs text-text-muted">
-            {{ t('workspace.updatedAt') }} {{ formatDateTime(ws.updatedAt) }}
-          </p>
+      <!-- Search + View Toggle + Create Team Button -->
+      <div class="flex flex-wrap items-center gap-2">
+        <div v-if="store.workspaces.length > 1" class="relative w-48 sm:w-60">
+          <AppIcon name="search" class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
+          <input
+            v-model="search"
+            type="text"
+            placeholder="ค้นหาชื่อทีม..."
+            class="h-9 w-full border border-border bg-surface pl-9 pr-8 text-xs text-text placeholder:text-text-muted/60 transition focus:border-primary focus:outline-hidden"
+          />
+          <button
+            v-if="search"
+            type="button"
+            class="absolute right-2 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center text-text-muted hover:text-text"
+            @click="search = ''"
+          >
+            <AppIcon name="x" class="h-3.5 w-3.5" />
+          </button>
         </div>
-      </NuxtLink>
 
-      <!-- Create card -->
-      <button
-        type="button"
-        class="flex min-h-[16rem] flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-border p-5 text-center transition hover:border-primary hover:bg-primary/5"
-        @click="openForm"
-      >
-        <span class="grid h-12 w-12 place-items-center rounded-full bg-primary/10 text-primary">
-          <AppIcon name="plus" class="h-6 w-6" />
-        </span>
-        <span class="font-semibold text-primary">{{ t('workspace.create') }}</span>
-        <span class="text-sm text-text-muted">{{ t('workspace.createSubtitle') }}</span>
-      </button>
-    </div>
-
-    <!-- List view -->
-    <div v-else class="mt-6 flex flex-col gap-3">
-      <NuxtLink
-        v-for="ws in store.workspaces"
-        :key="ws.id"
-        :to="`/workspaces/${ws.id}`"
-        class="flex items-center gap-4 rounded-2xl border border-border bg-surface p-4 shadow-card transition hover:border-primary hover:shadow-md"
-      >
-        <span
-          class="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-gradient-to-br text-sm font-bold text-primary-fg"
-          :class="cover(ws.id)"
-        >
-          {{ initials(ws.name) }}
-        </span>
-        <div class="min-w-0 flex-1">
-          <p class="truncate font-semibold text-text">{{ ws.name }}</p>
-          <p class="mt-0.5 text-sm text-text-muted">
-            {{ ws.memberCount }} {{ t('workspace.members') }} · {{ ws.projectCount }} {{ t('workspace.projects') }} · {{ ws.progress }}% {{ t('workspace.progress') }}
-          </p>
-        </div>
-        <span
-          class="rounded-full px-3 py-1 text-xs font-medium"
-          :class="ROLE_BADGE_CLASSES[ws.role]"
-        >
-          {{ t(`role.${ws.role}`) }}
-        </span>
-      </NuxtLink>
-
-      <!-- Create row -->
-      <button
-        type="button"
-        class="flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-border p-4 text-sm font-medium text-primary transition hover:border-primary hover:bg-primary/5"
-        @click="openForm"
-      >
-        <AppIcon name="plus" class="h-4 w-4" />
-        {{ t('workspace.create') }}
-      </button>
-    </div>
-
-    <!-- Create modal -->
-    <AppModal :show="showForm" max-width="max-w-md" @close="cancelForm">
-      <div class="flex items-start justify-between gap-4">
-        <div class="flex items-center gap-3">
-          <span class="grid h-11 w-11 place-items-center rounded-xl bg-gradient-to-br from-primary to-primary-hover text-primary-fg">
-            <AppIcon name="workspace" class="h-5 w-5" />
-          </span>
-          <div>
-            <h2 class="text-lg font-bold text-text">{{ t('workspace.create') }}</h2>
-            <p class="text-sm text-text-muted">{{ t('workspace.createSubtitle') }}</p>
-          </div>
-        </div>
-        <button
-          type="button"
-          class="rounded-lg p-1 text-text-muted transition hover:bg-surface-alt hover:text-text"
-          @click="cancelForm"
-        >
-          <AppIcon name="x" class="h-5 w-5" />
-        </button>
-      </div>
-
-      <form class="mt-5" @submit.prevent="create">
-        <label class="mb-1.5 block text-sm font-medium text-text">
-          {{ t('workspace.namePlaceholder') }}
-        </label>
-        <input
-          ref="nameInput"
-          v-model="newName"
-          type="text"
-          maxlength="80"
-          :placeholder="t('workspace.namePlaceholder')"
-          class="w-full rounded-xl border border-border bg-surface px-3.5 py-2.5 text-text focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-          @keyup.esc="cancelForm"
-        />
-
-        <div class="mt-5 flex justify-end gap-3">
+        <div v-if="store.workspaces.length > 0" class="flex items-center border border-border bg-surface p-0.5">
           <button
             type="button"
-            class="rounded-xl border border-border px-4 py-2.5 text-sm font-medium text-text-muted transition hover:text-text"
-            @click="cancelForm"
+            :title="t('workspace.gridView')"
+            class="grid h-8 w-8 place-items-center transition"
+            :class="view === 'grid' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:text-text'"
+            @click="view = 'grid'"
           >
-            {{ t('common.cancel') }}
+            <AppIcon name="dashboard" class="h-4 w-4" />
           </button>
           <button
-            type="submit"
-            :disabled="creating || !newName.trim()"
-            class="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:bg-primary-hover disabled:opacity-60"
+            type="button"
+            :title="t('workspace.listView')"
+            class="grid h-8 w-8 place-items-center transition"
+            :class="view === 'list' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:text-text'"
+            @click="view = 'list'"
           >
-            <AppIcon name="plus" class="h-4 w-4" />
-            {{ creating ? t('common.loading') : t('workspace.create') }}
+            <AppIcon name="menu" class="h-4 w-4" />
           </button>
         </div>
-      </form>
+
+        <button
+          type="button"
+          class="inline-flex h-9 items-center gap-1.5 border border-primary bg-primary px-3.5 text-xs font-semibold text-primary-fg shadow-card transition hover:bg-primary-hover"
+          @click="openForm"
+        >
+          <AppIcon name="plus" class="h-3.5 w-3.5" />
+          {{ t('workspace.create') }}
+        </button>
+      </div>
+    </div>
+
+    <!-- Loading -->
+    <p v-if="pending && !store.loaded" class="py-12 text-center text-sm text-text-muted">{{ t('common.loading') }}</p>
+
+    <!-- Empty State -->
+    <div
+      v-else-if="store.workspaces.length === 0"
+      class="mt-4 flex flex-col items-center gap-3 border border-dashed border-border bg-surface/50 p-12 text-center"
+    >
+      <span class="grid h-12 w-12 place-items-center bg-primary/10 text-primary">
+        <AppIcon name="workspace" class="h-6 w-6" />
+      </span>
+      <p class="font-semibold text-text">{{ t('workspace.empty') }}</p>
+      <button
+        type="button"
+        class="mt-2 inline-flex items-center gap-1.5 border border-primary bg-primary px-4 py-2 text-xs font-semibold text-primary-fg shadow-card transition hover:bg-primary-hover"
+        @click="openForm"
+      >
+        <AppIcon name="plus" class="h-3.5 w-3.5" />
+        {{ t('workspace.create') }}
+      </button>
+    </div>
+
+    <!-- Search No Result -->
+    <div
+      v-else-if="filteredWorkspaces.length === 0"
+      class="mt-4 border border-dashed border-border bg-surface/50 p-12 text-center text-text-muted"
+    >
+      <AppIcon name="search" class="mx-auto mb-2 h-8 w-8 text-text-muted/40" />
+      <p class="font-semibold text-text">ไม่พบทีมที่ตรงกับ "{{ search }}"</p>
+      <button
+        type="button"
+        class="mt-2 border border-border bg-surface px-3 py-1.5 text-xs text-text hover:bg-surface-alt"
+        @click="search = ''"
+      >
+        ล้างคำค้นหา
+      </button>
+    </div>
+
+    <!-- Grid View (Clean, Uncluttered Cards) -->
+    <div v-else-if="view === 'grid'" class="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+      <NuxtLink
+        v-for="ws in filteredWorkspaces"
+        :key="ws.id"
+        :to="`/workspaces/${ws.id}`"
+        class="group flex flex-col justify-between border border-border bg-surface p-4 shadow-card transition hover:border-primary/60 hover:shadow-md"
+      >
+        <div>
+          <!-- Card Header: Avatar + Name + Role -->
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <span class="grid h-10 w-10 shrink-0 place-items-center bg-primary/10 text-sm font-bold text-primary">
+                {{ initials(ws.name) }}
+              </span>
+              <div class="min-w-0">
+                <h2 class="truncate text-sm font-bold text-text transition group-hover:text-primary">
+                  {{ ws.name }}
+                </h2>
+                <p class="text-[11px] text-text-muted">
+                  {{ t('workspace.createdAt') }} {{ formatDate(ws.createdAt) }}
+                </p>
+              </div>
+            </div>
+
+            <span
+              class="shrink-0 border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider"
+              :class="ROLE_BADGE_CLASSES[ws.role]"
+            >
+              {{ t(`role.${ws.role}`) }}
+            </span>
+          </div>
+
+          <!-- Inline Metrics Pills (Single clean row, no redundant boxes) -->
+          <div class="mt-4 flex flex-wrap items-center gap-2 text-xs text-text-muted">
+            <span class="inline-flex items-center gap-1.5 bg-surface-alt/70 px-2.5 py-1">
+              <AppIcon name="projects" class="h-3.5 w-3.5 text-primary" />
+              <strong class="text-text">{{ ws.projectCount }}</strong> {{ t('workspace.projects') }}
+            </span>
+            <span class="inline-flex items-center gap-1.5 bg-surface-alt/70 px-2.5 py-1">
+              <AppIcon name="members" class="h-3.5 w-3.5 text-brand-accent" />
+              <strong class="text-text">{{ ws.memberCount }}</strong> {{ t('workspace.members') }}
+            </span>
+            <span class="inline-flex items-center gap-1.5 bg-surface-alt/70 px-2.5 py-1">
+              <AppIcon name="tasks" class="h-3.5 w-3.5 text-success" />
+              <strong class="text-text">{{ ws.taskCount }}</strong> {{ t('workspace.tasks') }}
+            </span>
+          </div>
+        </div>
+
+        <!-- Bottom: Progress + Action Link -->
+        <div class="mt-4 border-t border-border/60 pt-3">
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="text-text-muted">{{ t('workspace.progress') }}</span>
+            <span class="font-bold text-primary">{{ ws.progress }}%</span>
+          </div>
+          <div class="mt-1.5 h-1.5 w-full bg-surface-alt overflow-hidden">
+            <div
+              class="h-full bg-primary transition-all"
+              :style="{ width: `${ws.progress}%` }"
+            />
+          </div>
+          <div class="mt-2.5 flex items-center justify-end text-[11px]">
+            <span class="font-semibold text-primary transition group-hover:translate-x-0.5">
+              จัดการทีม →
+            </span>
+          </div>
+        </div>
+      </NuxtLink>
+    </div>
+
+    <!-- List View (Compact Rows) -->
+    <div v-else class="mt-4 space-y-2">
+      <NuxtLink
+        v-for="ws in filteredWorkspaces"
+        :key="ws.id"
+        :to="`/workspaces/${ws.id}`"
+        class="group flex flex-wrap items-center justify-between gap-4 border border-border bg-surface p-3.5 shadow-card transition hover:border-primary/60 hover:bg-surface-alt/30"
+      >
+        <div class="flex min-w-0 items-center gap-3">
+          <span class="grid h-9 w-9 shrink-0 place-items-center bg-primary/10 text-xs font-bold text-primary">
+            {{ initials(ws.name) }}
+          </span>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <h2 class="truncate text-sm font-bold text-text group-hover:text-primary">{{ ws.name }}</h2>
+              <span
+                class="border px-1.5 py-0.2 text-[10px] font-semibold uppercase tracking-wider"
+                :class="ROLE_BADGE_CLASSES[ws.role]"
+              >
+                {{ t(`role.${ws.role}`) }}
+              </span>
+            </div>
+            <p class="mt-0.5 text-xs text-text-muted">
+              {{ ws.projectCount }} {{ t('workspace.projects') }} · {{ ws.memberCount }} {{ t('workspace.members') }} · {{ ws.taskCount }} {{ t('workspace.tasks') }}
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-5">
+          <div class="w-32 hidden sm:block">
+            <div class="flex items-center justify-between text-[11px] text-text-muted mb-1">
+              <span>{{ t('workspace.progress') }}</span>
+              <span class="font-bold text-text">{{ ws.progress }}%</span>
+            </div>
+            <div class="h-1.5 w-full bg-surface-alt">
+              <div class="h-full bg-primary" :style="{ width: `${ws.progress}%` }" />
+            </div>
+          </div>
+
+          <span class="text-xs font-semibold text-primary transition group-hover:translate-x-0.5">
+            จัดการทีม →
+          </span>
+        </div>
+      </NuxtLink>
+    </div>
+
+    <!-- Create Team Modal -->
+    <AppModal :show="showForm" max-width="max-w-md" @close="cancelForm">
+      <div>
+        <div class="flex items-center justify-between border-b border-border pb-3">
+          <div class="flex items-center gap-2">
+            <span class="grid h-8 w-8 place-items-center bg-primary text-primary-fg">
+              <AppIcon name="workspace" class="h-4 w-4" />
+            </span>
+            <h2 class="text-base font-bold text-text">{{ t('workspace.create') }}</h2>
+          </div>
+          <button
+            type="button"
+            class="p-1 text-text-muted transition hover:text-text"
+            @click="cancelForm"
+          >
+            <AppIcon name="x" class="h-4 w-4" />
+          </button>
+        </div>
+
+        <form class="mt-4 space-y-4" @submit.prevent="create">
+          <div>
+            <label class="block text-xs font-semibold text-text">
+              {{ t('workspace.namePlaceholder') }} <span class="text-danger">*</span>
+            </label>
+            <input
+              ref="nameInput"
+              v-model="newName"
+              type="text"
+              required
+              maxlength="80"
+              :placeholder="t('workspace.namePlaceholder')"
+              class="mt-1 h-9 w-full border border-border bg-surface px-3 text-xs text-text placeholder:text-text-muted/60 focus:border-primary focus:outline-hidden"
+              @keyup.esc="cancelForm"
+            />
+          </div>
+
+          <div class="flex justify-end gap-2 border-t border-border pt-3">
+            <button
+              type="button"
+              class="border border-border px-3.5 py-1.5 text-xs font-medium text-text-muted transition hover:bg-surface-alt hover:text-text"
+              @click="cancelForm"
+            >
+              {{ t('common.cancel') }}
+            </button>
+            <button
+              type="submit"
+              :disabled="creating || !newName.trim()"
+              class="inline-flex items-center gap-1.5 bg-primary px-4 py-1.5 text-xs font-semibold text-primary-fg shadow-card transition hover:bg-primary-hover disabled:opacity-60"
+            >
+              <AppIcon name="plus" class="h-3.5 w-3.5" :class="creating ? 'animate-spin' : ''" />
+              {{ creating ? t('common.loading') : t('workspace.create') }}
+            </button>
+          </div>
+        </form>
+      </div>
     </AppModal>
   </div>
 </template>

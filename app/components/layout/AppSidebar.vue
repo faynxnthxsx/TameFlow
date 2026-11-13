@@ -3,14 +3,13 @@ const { t } = useI18n()
 const route = useRoute()
 const { profile, loadProfile } = useProfileState()
 
-// ตั้งค่าตัวเเปรคงที่เเละกำหนดค่าเริ่มต้นของ statea ห่อboolean ด้วย ref เพื่อให้เปลี่ยนค่าได้เมื่อ url เปลี่ยน
+// ตั้งค่าตัวเเปรคงที่เเละกำหนดค่าเริ่มต้นของ statea ห่อboolean เพื่อให้เปลี่ยนค่าได้เมื่อ url เปลี่ยน
 const open = useState('tf-sidebar-open', () => false)
 watch(() => route.fullPath, () => (open.value = false))
 
-// กำหนดปุ่มเเละไอคอนเมนูนำทางใน sidebar เเละ Const Assertion ล็อกทั้งก้อนให้เป็นแบบ(Read-Only)
+// กำหนดปุ่มเเละไอคอนเมนูนำทางใน sidebar 
 const navItems: Array<{ key: string; icon: string; to?: string }> = [
   { key: 'nav.dashboard', icon: 'dashboard', to: '/' },
-  { key: 'nav.overview', icon: 'building', to: '/overview' },
   { key: 'nav.workspaces', icon: 'workspace', to: '/workspaces' },
   { key: 'nav.invitations', icon: 'mail', to: '/invitations' },
   { key: 'nav.chat', icon: 'chat', to: '/chat' },
@@ -21,8 +20,8 @@ const navItems: Array<{ key: string; icon: string; to?: string }> = [
   { key: 'nav.reports', icon: 'reports', to: '/reports' },
   { key: 'nav.settings', icon: 'settings', to: '/settings' }
 ]
-
-//เพื่อจัดการ State สีไฮไลต์  เเละตรวจสอบเส้นทางด้วย if-else ย่อว่าตรงกับที่กำหนดไว้ไหม
+ 
+// ตรวจสอบเส้นทางวปัจจุบันว่าจรงกับปุ่มนำทางไหม
 function isActive(to: string) {
   return to === '/' ? route.path === '/' : route.path.startsWith(to)
 }
@@ -55,7 +54,7 @@ onMounted(() => {
           class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors"
           :class="
             isActive(item.to)
-              ? 'bg-primary text-white shadow-glow'
+              ? 'bg-primary text-primary-fg shadow-glow'
               : 'text-sidebar-text hover:bg-white/10 hover:text-sidebar-text-active'
           "
         >

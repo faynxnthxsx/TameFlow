@@ -350,6 +350,38 @@ export type Database = {
           }
         ]
       }
+      notifications: {
+        Row: {
+          id: string
+          user_id: string
+          type: 'task_assigned' | 'task_comment' | 'task_due_soon' | 'task_overdue'
+          task_id: string | null
+          workspace_id: string | null
+          actor_id: string | null
+          title: string
+          body: string
+          dedupe_key: string | null
+          read_at: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          type: 'task_assigned' | 'task_comment' | 'task_due_soon' | 'task_overdue'
+          task_id?: string | null
+          workspace_id?: string | null
+          actor_id?: string | null
+          title: string
+          body?: string
+          dedupe_key?: string | null
+          read_at?: string | null
+          created_at?: string
+        }
+        Update: {
+          read_at?: string | null
+        }
+        Relationships: []
+      }
       task_comments: {
         Row: {
           id: string
@@ -403,6 +435,10 @@ export type Database = {
     }
     Views: Record<string, never>
     Functions: {
+      refresh_due_notifications: {
+        Args: Record<string, never>
+        Returns: undefined
+      }
       create_workspace: {
         Args: { workspace_name: string }
         Returns: string

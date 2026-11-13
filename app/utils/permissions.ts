@@ -72,8 +72,8 @@ export function canEditTask(role: WorkspaceRole, isOwnTask: boolean): boolean {
 
 /** CSS classes for role badges — shared across overview, members, workspace pages. */
 export const ROLE_BADGE_CLASSES: Record<WorkspaceRole, string> = {
-  owner: 'bg-primary/10 text-primary',
-  admin: 'bg-info/10 text-info',
-  member: 'bg-surface-alt text-text',
-  viewer: 'bg-surface-alt text-text-muted'
+  owner: 'border-primary/30 bg-primary/10 text-primary',
+  admin: 'border-info/30 bg-info/10 text-info',
+  member: 'border-border bg-surface-alt text-text',
+  viewer: 'border-border bg-surface-alt text-text-muted'
 }

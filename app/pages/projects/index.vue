@@ -1,36 +1,24 @@
 <script setup lang="ts">
 const { t, locale } = useI18n()
 const supabase = useSupabaseClient()
+const toast = useToast()
 
 type ProjStatus = 'active' | 'not_started' | 'done'
 
-const { data, pending } = await useAsyncData(
+const { data, pending, refresh } = await useAsyncData(
   'all-projects',
   async () => {
-    const [projectsRes, tasksRes] = await Promise.all([
+    const [projectsRes, tasksRes, workspacesRes, authRes] = await Promise.all([
       supabase
         .from('projects')
-        .select('id, name, description, created_at, updated_at, workspace:workspaces (id, name)')
+        .select('id, name, description, created_at, updated_at, workspace_id, workspace:workspaces (id, name)')
         .order('created_at', { ascending: false }),
-      supabase.from('tasks').select('project_id, status')
+      supabase.from('tasks').select('project_id, status'),
+      supabase.from('workspaces').select('id, name').order('created_at', { ascending: true }),
+      supabase.auth.getUser()
     ])
     const projects = projectsRes.data ?? []
-
-    // One bulk read for member avatars across every workspace in view (RLS
-    // already scopes it), grouped by workspace so each project can show its team.
-    const wsIds = [...new Set(projects.map((p) => p.workspace?.id).filter(Boolean) as string[])]
-    const membersRes = wsIds.length
-      ? await supabase
-          .from('workspace_members')
-          .select('workspace_id, profile:user_profiles (display_name, avatar_url)')
-          .in('workspace_id', wsIds)
-      : { data: [] }
-    const avatarsByWs = new Map<string, { name: string; avatar: string | null }[]>()
-    for (const m of membersRes.data ?? []) {
-      const arr = avatarsByWs.get(m.workspace_id) ?? []
-      arr.push({ name: m.profile?.display_name ?? '?', avatar: m.profile?.avatar_url ?? null })
-      avatarsByWs.set(m.workspace_id, arr)
-    }
+    const workspaces = workspacesRes.data ?? []
 
     const counts = new Map<string, { total: number; done: number }>()
     for (const tk of tasksRes.data ?? []) {
@@ -41,11 +29,11 @@ const { data, pending } = await useAsyncData(
     }
 
     return {
+      myUserId: authRes.data.user?.id ?? null,
+      workspaces,
       projects: projects.map((p) => {
         const c = counts.get(p.id) ?? { total: 0, done: 0 }
         const pct = c.total ? Math.round((c.done / c.total) * 100) : 0
-        // Derived lifecycle: done = every task complete, not_started = nothing
-        // done yet (incl. no tasks), active = some but not all done.
         const status: ProjStatus =
           c.total > 0 && c.done === c.total ? 'done' : c.done === 0 ? 'not_started' : 'active'
         return {
@@ -53,8 +41,7 @@ const { data, pending } = await useAsyncData(
           total: c.total,
           done: c.done,
           pct,
-          status,
-          avatars: avatarsByWs.get(p.workspace?.id ?? '') ?? []
+          status
         }
       })
     }
@@ -65,12 +52,14 @@ const { data, pending } = await useAsyncData(
 // --- filter / sort / paginate state ---
 const search = ref('')
 const tab = ref<'all' | ProjStatus>('all')
+const workspaceFilter = ref('all')
 const sort = ref('recent')
-const view = ref<'list' | 'grid'>('list')
+const view = ref<'grid' | 'list'>('grid')
 const page = ref(1)
-const PAGE_SIZE = 10
+const PAGE_SIZE = 9
 
 const all = computed(() => data.value?.projects ?? [])
+const workspaces = computed(() => data.value?.workspaces ?? [])
 
 const stats = computed(() => ({
   total: all.value.length,
@@ -79,18 +68,16 @@ const stats = computed(() => ({
   notStarted: all.value.filter((p) => p.status === 'not_started').length
 }))
 
-const statCards = computed(() => [
-  { label: t('project.statTotal'), value: stats.value.total, icon: 'projects', tint: 'bg-primary/10 text-primary' },
-  { label: t('project.statActive'), value: stats.value.active, icon: 'activity', tint: 'bg-info/10 text-info' },
-  { label: t('project.statDone'), value: stats.value.done, icon: 'check', tint: 'bg-success/10 text-success' },
-  { label: t('project.statNotStarted'), value: stats.value.notStarted, icon: 'clock', tint: 'bg-warning/10 text-warning' }
-])
-
 const tabs = computed(() => [
   { key: 'all' as const, label: t('project.tabAll'), count: stats.value.total },
   { key: 'active' as const, label: t('project.tabActive'), count: stats.value.active },
   { key: 'not_started' as const, label: t('project.tabNotStarted'), count: stats.value.notStarted },
   { key: 'done' as const, label: t('project.tabDone'), count: stats.value.done }
+])
+
+const workspaceOptions = computed(() => [
+  { value: 'all', label: 'ทุกทีม (All Teams)' },
+  ...workspaces.value.map((w) => ({ value: w.id, label: w.name }))
 ])
 
 const sortOptions = computed(() => [
@@ -102,6 +89,9 @@ const sortOptions = computed(() => [
 const filtered = computed(() => {
   let list = all.value
   if (tab.value !== 'all') list = list.filter((p) => p.status === tab.value)
+  if (workspaceFilter.value !== 'all') {
+    list = list.filter((p) => (p.workspace?.id ?? p.workspace_id) === workspaceFilter.value)
+  }
   const q = search.value.trim().toLowerCase()
   if (q) {
     list = list.filter(
@@ -123,17 +113,17 @@ const paged = computed(() => filtered.value.slice((page.value - 1) * PAGE_SIZE, 
 const rangeFrom = computed(() => (filtered.value.length === 0 ? 0 : (page.value - 1) * PAGE_SIZE + 1))
 const rangeTo = computed(() => Math.min(page.value * PAGE_SIZE, filtered.value.length))
 
-watch([tab, search, sort], () => (page.value = 1))
+watch([tab, workspaceFilter, search, sort], () => (page.value = 1))
 watch(pageCount, (n) => {
   if (page.value > n) page.value = n
 })
 
-// --- display helpers ---
 const STATUS_BADGE: Record<ProjStatus, string> = {
-  active: 'bg-info/10 text-info',
-  not_started: 'bg-surface-alt text-text-muted',
-  done: 'bg-success/10 text-success'
+  active: 'border-info/30 bg-info/10 text-info',
+  not_started: 'border-border bg-surface-alt text-text-muted',
+  done: 'border-success/30 bg-success/10 text-success'
 }
+
 function statusLabel(s: ProjStatus) {
   return s === 'active'
     ? t('project.tabActive')
@@ -142,30 +132,10 @@ function statusLabel(s: ProjStatus) {
       : t('project.tabNotStarted')
 }
 
-// Per-project accent (tile + progress bar), stable by id — mirrors the varied
-// hues in the design without hardcoding colors (all are theme tokens).
-const PALETTE = [
-  { tile: 'bg-primary', bar: 'bg-primary' },
-  { tile: 'bg-success', bar: 'bg-success' },
-  { tile: 'bg-brand-accent', bar: 'bg-brand-accent' },
-  { tile: 'bg-warning', bar: 'bg-warning' },
-  { tile: 'bg-info', bar: 'bg-info' },
-  { tile: 'bg-danger', bar: 'bg-danger' }
-]
-function hash(id: string) {
-  let h = 0
-  for (const c of id) h = (h + c.charCodeAt(0)) % 997
-  return h
-}
-function palette(id: string) {
-  return PALETTE[hash(id) % PALETTE.length]
-}
 function letter(name: string) {
   return (name.trim()[0] ?? 'P').toUpperCase()
 }
-function initials(name: string) {
-  return (name.trim()[0] ?? '?').toUpperCase()
-}
+
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString(locale.value, {
     day: 'numeric',
@@ -173,264 +143,416 @@ function formatDate(iso: string) {
     year: 'numeric'
   })
 }
+
+// --- Quick Create Project Modal ---
+const showCreateModal = ref(false)
+const newProjName = ref('')
+const newProjDesc = ref('')
+const newProjWorkspaceId = ref('')
+const creatingProj = ref(false)
+const createProjError = ref('')
+const projNameInput = ref<HTMLInputElement | null>(null)
+
+function openCreateModal() {
+  newProjName.value = ''
+  newProjDesc.value = ''
+  createProjError.value = ''
+  newProjWorkspaceId.value =
+    workspaceFilter.value !== 'all'
+      ? workspaceFilter.value
+      : (workspaces.value[0]?.id ?? '')
+  showCreateModal.value = true
+  nextTick(() => projNameInput.value?.focus())
+}
+
+function closeCreateModal() {
+  showCreateModal.value = false
+  createProjError.value = ''
+}
+
+async function createProject() {
+  const name = newProjName.value.trim()
+  if (!name || !newProjWorkspaceId.value) return
+  creatingProj.value = true
+  createProjError.value = ''
+  const { data: created, error: insertError } = await supabase
+    .from('projects')
+    .insert({
+      workspace_id: newProjWorkspaceId.value,
+      name,
+      description: newProjDesc.value.trim(),
+      created_by: data.value?.myUserId
+    })
+    .select('id')
+    .single()
+  creatingProj.value = false
+  if (insertError || !created) {
+    createProjError.value = t('error.generic')
+    return
+  }
+  closeCreateModal()
+  toast.success('สร้างโปรเจกต์สำเร็จ')
+  await refresh()
+  await navigateTo(`/projects/${created.id}`)
+}
 </script>
 
 <template>
-  <div class="mx-auto max-w-7xl">
+  <div class="mx-auto max-w-6xl">
     <!-- Header -->
-    <div class="flex flex-wrap items-start justify-between gap-4">
+    <div class="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
       <div>
-        <h1 class="text-2xl font-bold text-text">{{ t('nav.projects') }}</h1>
-        <p class="mt-1 text-sm text-text-muted">{{ t('project.listSubtitle') }}</p>
+        <h1 class="text-2xl font-bold tracking-tight text-text">{{ t('nav.projects') }}</h1>
+        <p class="mt-0.5 text-xs text-text-muted">{{ t('project.listSubtitle') }}</p>
       </div>
-      <div class="relative w-full sm:w-72">
-        <AppIcon name="search" class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
-        <input
-          v-model="search"
-          type="text"
-          :placeholder="t('project.searchPlaceholder')"
-          class="w-full rounded-xl border border-border bg-surface py-2.5 pl-9 pr-3 text-sm text-text focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-        />
-      </div>
+
+      <button
+        v-if="workspaces.length"
+        type="button"
+        class="inline-flex items-center gap-1.5 border border-primary bg-primary px-3.5 py-2 text-xs font-semibold text-primary-fg shadow-card transition hover:bg-primary-hover"
+        @click="openCreateModal"
+      >
+        <AppIcon name="plus" class="h-3.5 w-3.5" />
+        {{ t('project.create') }}
+      </button>
     </div>
 
-    <p v-if="pending && !data" class="mt-8 text-text-muted">{{ t('common.loading') }}</p>
+    <p v-if="pending && !data" class="py-12 text-center text-sm text-text-muted">{{ t('common.loading') }}</p>
 
     <template v-else>
-      <!-- Stat cards -->
-      <div class="mt-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <div
-          v-for="card in statCards"
-          :key="card.label"
-          class="rounded-2xl border border-border bg-surface p-4 shadow-card"
-        >
-          <div class="flex items-center justify-between">
-            <span class="grid h-10 w-10 place-items-center rounded-xl" :class="card.tint">
-              <AppIcon :name="card.icon" class="h-5 w-5" />
-            </span>
-          </div>
-          <p class="mt-3 text-2xl font-bold text-text">{{ card.value }}</p>
-          <p class="text-sm text-text-muted">{{ card.label }}</p>
-        </div>
-      </div>
-
-      <!-- Tabs + controls -->
-      <div class="mt-6 flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap gap-1 rounded-xl border border-border bg-surface p-1">
-          <button
-            v-for="tb in tabs"
-            :key="tb.key"
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition"
-            :class="tab === tb.key ? 'bg-primary/10 text-primary' : 'text-text-muted hover:text-text'"
-            @click="tab = tb.key"
-          >
-            {{ tb.label }}
-            <span
-              class="rounded-full px-1.5 text-xs"
-              :class="tab === tb.key ? 'bg-primary/15 text-primary' : 'bg-surface-alt text-text-muted'"
-            >
-              {{ tb.count }}
-            </span>
-          </button>
-        </div>
-
-        <div class="flex items-center gap-2">
-          <div class="w-40">
-            <AppSelect v-model="sort" :options="sortOptions" icon="reports" />
-          </div>
-          <div class="flex rounded-xl border border-border bg-surface p-1">
+      <!-- Unified Toolbar: Status Tabs + Search + Team Filter + Sort + View -->
+      <div class="mt-4 flex flex-col gap-3 border border-border bg-surface p-3 shadow-card">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <!-- Status Filter Tabs (Acts as both summary counts & filter) -->
+          <div class="flex flex-wrap gap-1">
             <button
+              v-for="tb in tabs"
+              :key="tb.key"
               type="button"
-              :title="t('workspace.listView')"
-              class="grid h-8 w-8 place-items-center rounded-lg transition"
-              :class="view === 'list' ? 'bg-primary/10 text-primary' : 'text-text-muted hover:text-text'"
-              @click="view = 'list'"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition"
+              :class="tab === tb.key ? 'bg-primary text-primary-fg shadow-xs' : 'bg-surface-alt/60 text-text-muted hover:bg-surface-alt hover:text-text'"
+              @click="tab = tb.key"
             >
-              <AppIcon name="menu" class="h-4 w-4" />
+              <span>{{ tb.label }}</span>
+              <span
+                class="px-1.5 py-0.2 text-[10px] font-bold"
+                :class="tab === tb.key ? 'bg-black/15 text-primary-fg' : 'bg-surface text-text-muted'"
+              >
+                {{ tb.count }}
+              </span>
             </button>
-            <button
-              type="button"
-              :title="t('workspace.gridView')"
-              class="grid h-8 w-8 place-items-center rounded-lg transition"
-              :class="view === 'grid' ? 'bg-primary/10 text-primary' : 'text-text-muted hover:text-text'"
-              @click="view = 'grid'"
-            >
-              <AppIcon name="dashboard" class="h-4 w-4" />
-            </button>
+          </div>
+
+          <!-- Search + Filters + View Toggle -->
+          <div class="flex flex-1 flex-wrap items-center justify-end gap-2 min-w-[240px]">
+            <!-- Search Input -->
+            <div class="relative flex-1 min-w-[180px] sm:max-w-xs">
+              <AppIcon name="search" class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
+              <input
+                v-model="search"
+                type="text"
+                :placeholder="t('project.searchPlaceholder')"
+                class="h-9 w-full border border-border bg-surface pl-9 pr-8 text-xs text-text placeholder:text-text-muted/60 transition focus:border-primary focus:outline-hidden"
+              />
+              <button
+                v-if="search"
+                type="button"
+                class="absolute right-2 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center text-text-muted hover:text-text"
+                @click="search = ''"
+              >
+                <AppIcon name="x" class="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <!-- Team Filter (only when user belongs to > 1 team) -->
+            <div v-if="workspaces.length > 1" class="w-36 sm:w-40">
+              <AppSelect v-model="workspaceFilter" :options="workspaceOptions" icon="workspace" />
+            </div>
+
+            <!-- Sort -->
+            <div class="w-36">
+              <AppSelect v-model="sort" :options="sortOptions" icon="reports" />
+            </div>
+
+            <!-- Grid / List Toggle -->
+            <div class="flex border border-border bg-surface p-0.5">
+              <button
+                type="button"
+                :title="t('workspace.gridView')"
+                class="grid h-8 w-8 place-items-center transition"
+                :class="view === 'grid' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:text-text'"
+                @click="view = 'grid'"
+              >
+                <AppIcon name="dashboard" class="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                :title="t('workspace.listView')"
+                class="grid h-8 w-8 place-items-center transition"
+                :class="view === 'list' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:text-text'"
+                @click="view = 'list'"
+              >
+                <AppIcon name="menu" class="h-4 w-4" />
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
       <!-- Empty -->
-      <p
+      <div
         v-if="filtered.length === 0"
-        class="mt-6 rounded-2xl border border-dashed border-border p-10 text-center text-text-muted"
+        class="mt-4 border border-dashed border-border bg-surface/50 p-12 text-center text-text-muted"
       >
-        {{ all.length === 0 ? t('project.empty') : t('project.emptyFiltered') }}
-      </p>
+        <AppIcon name="projects" class="mx-auto mb-2 h-8 w-8 text-text-muted/40" />
+        <p class="font-semibold text-text">
+          {{ all.length === 0 ? t('project.empty') : t('project.emptyFiltered') }}
+        </p>
+        <button
+          v-if="search || tab !== 'all' || workspaceFilter !== 'all'"
+          type="button"
+          class="mt-3 border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text hover:bg-surface-alt"
+          @click="search = ''; tab = 'all'; workspaceFilter = 'all'"
+        >
+          {{ t('common.clear', 'ล้างตัวกรอง') }}
+        </button>
+      </div>
 
-      <!-- List view -->
-      <div v-else-if="view === 'list'" class="mt-5 flex flex-col gap-3">
+      <!-- Grid View (Clean, Balanced Cards) -->
+      <div v-else-if="view === 'grid'" class="mt-4 grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
         <NuxtLink
           v-for="p in paged"
           :key="p.id"
           :to="`/projects/${p.id}`"
-          class="group flex items-center gap-4 rounded-2xl border border-border bg-surface px-4 py-3.5 shadow-card transition hover:border-primary hover:shadow-md"
+          class="group flex flex-col justify-between border border-border bg-surface p-4 shadow-card transition hover:border-primary/60 hover:shadow-md"
         >
-          <span
-            class="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-base font-bold text-primary-fg"
-            :class="palette(p.id).tile"
-          >
-            {{ letter(p.name) }}
-          </span>
+          <div>
+            <!-- Card Header -->
+            <div class="flex items-start justify-between gap-2.5">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="grid h-9 w-9 shrink-0 place-items-center bg-primary/10 text-xs font-bold text-primary">
+                  {{ letter(p.name) }}
+                </span>
+                <div class="min-w-0">
+                  <h2 class="truncate text-sm font-bold text-text transition group-hover:text-primary">{{ p.name }}</h2>
+                  <p class="truncate text-[11px] text-text-muted">{{ p.workspace?.name || '—' }}</p>
+                </div>
+              </div>
 
-          <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-2">
-              <p class="truncate font-semibold text-text">{{ p.name }}</p>
               <span
-                class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
+                class="border px-2 py-0.5 text-[10px] font-semibold shrink-0"
                 :class="STATUS_BADGE[p.status]"
               >
                 {{ statusLabel(p.status) }}
               </span>
             </div>
-            <p class="truncate text-sm text-text-muted">
-              {{ p.description || p.workspace?.name }}
+
+            <!-- Description -->
+            <p v-if="p.description" class="mt-3 line-clamp-2 text-xs text-text-muted leading-relaxed">
+              {{ p.description }}
             </p>
           </div>
 
-          <!-- Progress -->
-          <div class="hidden w-40 shrink-0 md:block">
-            <div class="flex items-center justify-between text-xs text-text-muted">
-              <span>{{ t('workspace.progress') }}</span>
-              <span class="font-medium text-text">{{ p.pct }}%</span>
+          <!-- Single Unified Bottom Section: Progress + Meta -->
+          <div class="mt-4 border-t border-border/60 pt-3">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="text-text-muted">
+                เสร็จสิ้น <strong class="text-text">{{ p.done }}/{{ p.total }}</strong> {{ t('workspace.tasks') }}
+              </span>
+              <span class="font-bold text-primary">{{ p.pct }}%</span>
             </div>
-            <div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-alt">
-              <div class="h-full rounded-full" :class="palette(p.id).bar" :style="`width:${p.pct}%`" />
+            <div class="mt-1.5 h-1.5 w-full bg-surface-alt overflow-hidden">
+              <div
+                class="h-full bg-primary transition-all"
+                :style="`width: ${p.pct}%`"
+              />
+            </div>
+            <div class="mt-2.5 flex items-center justify-between text-[11px] text-text-muted">
+              <span>{{ formatDate(p.updated_at ?? p.created_at) }}</span>
+              <span class="font-semibold text-primary transition group-hover:translate-x-0.5">
+                เปิดบอร์ดงาน →
+              </span>
             </div>
           </div>
-
-          <!-- Avatars -->
-          <div v-if="p.avatars.length" class="hidden shrink-0 lg:flex">
-            <div class="flex -space-x-2">
-              <template v-for="(m, i) in p.avatars.slice(0, 3)" :key="i">
-                <img
-                  v-if="m.avatar"
-                  :src="m.avatar"
-                  :alt="m.name"
-                  class="h-7 w-7 rounded-full object-cover ring-2 ring-surface"
-                />
-                <span
-                  v-else
-                  class="grid h-7 w-7 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary ring-2 ring-surface"
-                >
-                  {{ initials(m.name) }}
-                </span>
-              </template>
-            </div>
-            <span v-if="p.avatars.length > 3" class="ml-1.5 self-center text-xs text-text-muted">
-              +{{ p.avatars.length - 3 }}
-            </span>
-          </div>
-
-          <!-- Updated -->
-          <div class="hidden shrink-0 text-right xl:block">
-            <p class="text-xs text-text-muted">{{ t('workspace.updatedAt') }}</p>
-            <p class="text-xs font-medium text-text">{{ formatDate(p.updated_at ?? p.created_at) }}</p>
-          </div>
-
-          <AppIcon
-            name="chevron-right"
-            class="h-5 w-5 shrink-0 text-text-muted transition group-hover:translate-x-0.5 group-hover:text-primary"
-          />
         </NuxtLink>
       </div>
 
-      <!-- Grid view -->
-      <div v-else class="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <!-- List View (Compact Rows) -->
+      <div v-else class="mt-4 space-y-2">
         <NuxtLink
           v-for="p in paged"
           :key="p.id"
           :to="`/projects/${p.id}`"
-          class="flex flex-col rounded-2xl border border-border bg-surface p-5 shadow-card transition hover:-translate-y-0.5 hover:border-primary hover:shadow-md"
+          class="group flex flex-wrap items-center justify-between gap-4 border border-border bg-surface p-3.5 shadow-card transition hover:border-primary/60 hover:bg-surface-alt/30"
         >
-          <div class="flex items-center gap-3">
-            <span
-              class="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-base font-bold text-primary-fg"
-              :class="palette(p.id).tile"
-            >
+          <div class="flex min-w-0 flex-1 items-center gap-3">
+            <span class="grid h-9 w-9 shrink-0 place-items-center bg-primary/10 text-xs font-bold text-primary">
               {{ letter(p.name) }}
             </span>
             <div class="min-w-0 flex-1">
-              <p class="truncate font-semibold text-text">{{ p.name }}</p>
-              <p class="truncate text-xs text-text-muted">{{ p.workspace?.name }}</p>
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="truncate text-sm font-bold text-text group-hover:text-primary">{{ p.name }}</h2>
+                <span class="bg-surface-alt px-2 py-0.5 text-[10px] font-medium text-text-muted">
+                  {{ p.workspace?.name }}
+                </span>
+                <span
+                  class="border px-1.5 py-0.2 text-[10px] font-semibold"
+                  :class="STATUS_BADGE[p.status]"
+                >
+                  {{ statusLabel(p.status) }}
+                </span>
+              </div>
+              <p v-if="p.description" class="mt-0.5 truncate text-xs text-text-muted">
+                {{ p.description }}
+              </p>
             </div>
-            <span
-              class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
-              :class="STATUS_BADGE[p.status]"
-            >
-              {{ statusLabel(p.status) }}
-            </span>
           </div>
 
-          <p v-if="p.description" class="mt-3 line-clamp-2 text-sm text-text-muted">
-            {{ p.description }}
-          </p>
+          <div class="flex items-center gap-5">
+            <div class="w-36 hidden sm:block">
+              <div class="flex items-center justify-between text-[11px] text-text-muted mb-1">
+                <span>{{ p.done }}/{{ p.total }} {{ t('workspace.tasks') }}</span>
+                <span class="font-bold text-text">{{ p.pct }}%</span>
+              </div>
+              <div class="h-1.5 w-full bg-surface-alt">
+                <div class="h-full bg-primary" :style="`width: ${p.pct}%`" />
+              </div>
+            </div>
 
-          <div class="mt-auto pt-4">
-            <div class="flex items-center justify-between text-xs text-text-muted">
-              <span>{{ p.done }}/{{ p.total }} {{ t('workspace.tasks') }}</span>
-              <span class="font-medium text-text">{{ p.pct }}%</span>
-            </div>
-            <div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-alt">
-              <div class="h-full rounded-full" :class="palette(p.id).bar" :style="`width:${p.pct}%`" />
-            </div>
+            <span class="text-xs font-semibold text-primary transition group-hover:translate-x-0.5">
+              เปิดบอร์ด →
+            </span>
           </div>
         </NuxtLink>
       </div>
 
-      <!-- Pagination (only when it spans more than one page) -->
+      <!-- Pagination -->
       <div
         v-if="pageCount > 1"
-        class="mt-6 flex flex-wrap items-center justify-between gap-3"
+        class="mt-4 flex flex-wrap items-center justify-between gap-3 border border-border bg-surface p-3 shadow-card"
       >
-        <p class="text-sm text-text-muted">
+        <p class="text-xs text-text-muted">
           {{ t('project.showing', { from: rangeFrom, to: rangeTo, total: filtered.length }) }}
         </p>
-        <div class="flex items-center gap-3">
-          <div class="flex items-center gap-1">
-            <button
-              type="button"
-              :disabled="page === 1"
-              class="grid h-9 w-9 place-items-center rounded-lg border border-border text-text-muted transition hover:text-text disabled:opacity-40"
-              @click="page--"
-            >
-              <AppIcon name="chevron-left" class="h-4 w-4" />
-            </button>
-            <button
-              v-for="n in pageCount"
-              :key="n"
-              type="button"
-              class="grid h-9 min-w-9 place-items-center rounded-lg border px-2 text-sm font-medium transition"
-              :class="n === page
-                ? 'border-primary bg-primary text-primary-fg'
-                : 'border-border text-text-muted hover:text-text'"
-              @click="page = n"
-            >
-              {{ n }}
-            </button>
-            <button
-              type="button"
-              :disabled="page === pageCount"
-              class="grid h-9 w-9 place-items-center rounded-lg border border-border text-text-muted transition hover:text-text disabled:opacity-40"
-              @click="page++"
-            >
-              <AppIcon name="chevron-right" class="h-4 w-4" />
-            </button>
-          </div>
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            :disabled="page === 1"
+            class="grid h-8 w-8 place-items-center border border-border text-text-muted transition hover:text-text disabled:opacity-40"
+            @click="page--"
+          >
+            <AppIcon name="chevron-left" class="h-3.5 w-3.5" />
+          </button>
+          <button
+            v-for="n in pageCount"
+            :key="n"
+            type="button"
+            class="grid h-8 min-w-8 place-items-center border px-2 text-xs font-semibold transition"
+            :class="n === page
+              ? 'border-primary bg-primary text-primary-fg'
+              : 'border-border text-text-muted hover:text-text'"
+            @click="page = n"
+          >
+            {{ n }}
+          </button>
+          <button
+            type="button"
+            :disabled="page === pageCount"
+            class="grid h-8 w-8 place-items-center border border-border text-text-muted transition hover:text-text disabled:opacity-40"
+            @click="page++"
+          >
+            <AppIcon name="chevron-right" class="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
     </template>
+
+    <!-- Create Project Modal -->
+    <AppModal :show="showCreateModal" max-width="max-w-md" @close="closeCreateModal">
+      <div>
+        <div class="flex items-center justify-between border-b border-border pb-3">
+          <div class="flex items-center gap-2">
+            <span class="grid h-8 w-8 place-items-center bg-primary text-primary-fg">
+              <AppIcon name="projects" class="h-4 w-4" />
+            </span>
+            <div>
+              <h2 class="text-base font-bold text-text">{{ t('project.create') }}</h2>
+              <p class="text-[11px] text-text-muted">{{ t('project.createSubtitle') }}</p>
+            </div>
+          </div>
+          <button type="button" class="p-1 text-text-muted hover:text-text" @click="closeCreateModal">
+            <AppIcon name="x" class="h-4 w-4" />
+          </button>
+        </div>
+
+        <form class="mt-4 space-y-3.5" @submit.prevent="createProject">
+          <div>
+            <label class="mb-1 block text-xs font-semibold text-text">
+              เลือกทีม (Workspace) <span class="text-danger">*</span>
+            </label>
+            <select
+              v-model="newProjWorkspaceId"
+              required
+              class="h-9 w-full border border-border bg-surface px-3 text-xs text-text focus:border-primary focus:outline-hidden"
+            >
+              <option v-for="w in workspaces" :key="w.id" :value="w.id">
+                {{ w.name }}
+              </option>
+            </select>
+          </div>
+
+          <div>
+            <label class="mb-1 block text-xs font-semibold text-text">
+              {{ t('project.namePlaceholder') }} <span class="text-danger">*</span>
+            </label>
+            <input
+              ref="projNameInput"
+              v-model="newProjName"
+              type="text"
+              required
+              maxlength="80"
+              :placeholder="t('project.namePlaceholder')"
+              class="h-9 w-full border border-border bg-surface px-3 text-xs text-text placeholder:text-text-muted/60 focus:border-primary focus:outline-hidden"
+              @keyup.esc="closeCreateModal"
+            />
+          </div>
+
+          <div>
+            <label class="mb-1 block text-xs font-semibold text-text">
+              {{ t('project.descriptionPlaceholder') }}
+            </label>
+            <textarea
+              v-model="newProjDesc"
+              rows="3"
+              maxlength="500"
+              :placeholder="t('project.descriptionPlaceholder')"
+              class="w-full border border-border bg-surface p-2.5 text-xs text-text placeholder:text-text-muted/60 focus:border-primary focus:outline-hidden resize-none"
+            />
+          </div>
+
+          <p v-if="createProjError" class="border border-danger/30 bg-danger/10 p-2 text-xs text-danger">
+            {{ createProjError }}
+          </p>
+
+          <div class="flex justify-end gap-2 border-t border-border pt-3">
+            <button
+              type="button"
+              class="border border-border bg-surface px-3.5 py-1.5 text-xs font-medium text-text-muted hover:bg-surface-alt hover:text-text"
+              @click="closeCreateModal"
+            >
+              {{ t('common.cancel') }}
+            </button>
+            <button
+              type="submit"
+              :disabled="creatingProj || !newProjName.trim() || !newProjWorkspaceId"
+              class="inline-flex items-center gap-1.5 bg-primary px-4 py-1.5 text-xs font-semibold text-primary-fg shadow-xs transition hover:bg-primary-hover disabled:opacity-50"
+            >
+              <AppIcon name="plus" class="h-3.5 w-3.5" />
+              {{ creatingProj ? t('common.loading') : t('project.create') }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </AppModal>
   </div>
 </template>
