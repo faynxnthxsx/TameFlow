@@ -12,7 +12,7 @@ onClickOutside(root, () => (open.value = false))//คลิกนอกกล่
 const workspaces = ref<{ id: string; name: string }[]>([])
 const projects = ref<{ id: string; name: string; workspace: { name: string } | null }[]>([])
 
-//โหลดข้อมูลจาก supbase มาเก็ฐไว้ในตัวเเปร เเละ onmounted เพื่อโหลดข้อมูลมาเเสดงผลที่โหลดหน้าเว็บ
+//โหลดข้อมูลจาก supbase มาเก็บไว้ในตัวเเปร เเละ onmounted เพื่อโหลดข้อมูลมาเเสดงผลที่โหลดหน้าเว็บ
 async function load() {
   const [w, p] = await Promise.all([
     supabase.from('workspaces').select('id, name'),
@@ -23,7 +23,7 @@ async function load() {
 }
 onMounted(load)
 
-//กรองข้อมูลที่ผู็ใช้พิพ์ฬนช่องค้นหา เเละเเสดงผลลัพทธ์ที่ตรงเเละจำกัดจำนวนที่เเสดงผลไม่เกิน 5 รายการ
+//กรองข้อมูลที่ผู้ใช้พิมพ์ในช่องค้นหา เเละเเสดงผลลัพทธ์ที่ตรงเเละจำกัดจำนวนที่เเสดงผลไม่เกิน 5 รายการ
 const q = computed(() => query.value.trim().toLowerCase())
 const wsResults = computed(() =>
   q.value ? workspaces.value.filter((x) => x.name.toLowerCase().includes(q.value)).slice(0, 5) : []
