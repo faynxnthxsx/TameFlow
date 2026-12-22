@@ -18,6 +18,10 @@ export default defineNuxtConfig({
     lineLoginChannelId: process.env.LINE_LOGIN_CHANNEL_ID,
     lineLoginChannelSecret: process.env.LINE_LOGIN_CHANNEL_SECRET,
     lineBotChannelAccessToken: process.env.LINE_BOT_CHANNEL_ACCESS_TOKEN,
+    cronSecret: process.env.CRON_SECRET,
+    public: {
+      siteUrl: process.env.NUXT_PUBLIC_SITE_URL || ''
+    }
   },
 
   modules: [

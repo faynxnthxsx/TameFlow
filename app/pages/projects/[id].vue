@@ -249,7 +249,7 @@ async function createTask() {
   }
 
   cancelForm()
-  toast.success('สร้างงานสำเร็จ')
+  toast.success(t('task.createdSuccess'))
   await refresh()
 }
 
@@ -258,7 +258,8 @@ function canMove(task: BoardTask) {
   const d = data.value
   if (!d?.role || !d?.myUserId) return false
   const isOwnTask = Boolean(task.created_by && task.created_by === d.myUserId)
-  return canEditTask(d.role, isOwnTask)
+  const isAssignedTask = Boolean(task.assignee_id && task.assignee_id === d.myUserId)
+  return canEditTask(d.role, isOwnTask, isAssignedTask)
 }
 
 async function moveTask(task: BoardTask, status: TaskStatus) {
@@ -467,7 +468,7 @@ const COLUMN_THEME: Record<
               <!-- Inline Progress Pill -->
               <div class="flex items-center gap-2 border border-border bg-surface px-2.5 py-1 text-xs">
                 <span class="text-text-muted">
-                  เสร็จสิ้น <strong class="text-text">{{ doneTasksCount }}/{{ totalTasksCount }}</strong>
+                  {{ t('task.completedLabel') }} <strong class="text-text">{{ doneTasksCount }}/{{ totalTasksCount }}</strong>
                 </span>
                 <div class="h-1.5 w-16 bg-surface-alt overflow-hidden">
                   <div class="h-full bg-primary transition-all" :style="{ width: `${completionPct}%` }" />
@@ -551,11 +552,11 @@ const COLUMN_THEME: Record<
               type="button"
               class="inline-flex h-9 items-center gap-1.5 border px-2.5 text-xs font-medium transition"
               :class="compactCards ? 'border-primary bg-primary/10 text-primary' : 'border-border bg-surface text-text-muted hover:bg-surface-alt hover:text-text'"
-              title="สลับการ์ดแบบกะทัดรัด"
+              :title="t('task.compactCardsTitle')"
               @click="compactCards = !compactCards"
             >
               <AppIcon name="list" class="h-3.5 w-3.5" />
-              <span class="hidden sm:inline">กะทัดรัด</span>
+              <span class="hidden sm:inline">{{ t('task.compactCards') }}</span>
             </button>
 
             <button
@@ -577,7 +578,7 @@ const COLUMN_THEME: Record<
                 @click="viewMode = 'board'"
               >
                 <AppIcon name="dashboard" class="h-3.5 w-3.5" />
-                <span>บอร์ด</span>
+                <span>{{ t('task.viewBoard') }}</span>
               </button>
               <button
                 type="button"
@@ -586,7 +587,7 @@ const COLUMN_THEME: Record<
                 @click="viewMode = 'list'"
               >
                 <AppIcon name="list" class="h-3.5 w-3.5" />
-                <span>รายการ</span>
+                <span>{{ t('task.viewList') }}</span>
               </button>
             </div>
           </div>
@@ -595,11 +596,11 @@ const COLUMN_THEME: Record<
         <!-- ======================================================= -->
         <!-- VIEW 1: MODERN LINEAR / NOTION KANBAN BOARD             -->
         <!-- ======================================================= -->
-        <div v-if="viewMode === 'board'" class="mt-4 grid gap-4 md:grid-cols-3 items-start">
+        <div v-if="viewMode === 'board'" class="mt-4 flex gap-4 overflow-x-auto pb-2 md:grid md:grid-cols-3 md:items-start md:overflow-visible md:pb-0">
           <section
             v-for="status in TASK_STATUSES"
             :key="status"
-            class="flex flex-col border border-border bg-surface-alt/30 shadow-card transition-all"
+            class="flex min-w-[280px] flex-1 flex-col border border-border bg-surface-alt/30 shadow-card transition-all md:min-w-0"
             :class="[
               COLUMN_THEME[status].topBorder,
               dragOverStatus === status && draggedTask?.status !== status
@@ -630,11 +631,11 @@ const COLUMN_THEME: Record<
                 v-if="capabilities?.createTask"
                 type="button"
                 class="inline-flex items-center gap-1 border border-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-text-muted transition hover:border-primary/50 hover:text-primary"
-                :title="`เพิ่มงานใน ${t('taskStatus.' + status)}`"
+                :title="t('task.addToColumn', { status: t(`taskStatus.${status}`) })"
                 @click="openForm(status)"
               >
                 <AppIcon name="plus" class="h-3 w-3" />
-                <span>เพิ่ม</span>
+                <span>{{ t('task.add') }}</span>
               </button>
             </div>
 
@@ -645,7 +646,7 @@ const COLUMN_THEME: Record<
                 v-if="dragOverStatus === status && draggedTask?.status !== status"
                 class="border-2 border-dashed border-primary bg-primary/15 py-3 text-center text-xs font-bold text-primary transition-all"
               >
-                วางที่นี่เพื่อย้ายไป "{{ t(`taskStatus.${status}`) }}"
+                {{ t('task.dropHere', { status: t(`taskStatus.${status}`) }) }}
               </div>
 
               <!-- Empty Column State -->
@@ -718,7 +719,7 @@ const COLUMN_THEME: Record<
                         v-if="canMove(task) || capabilities?.deleteTask"
                         type="button"
                         class="grid h-6 w-6 place-items-center text-text-muted/70 transition hover:bg-surface-alt hover:text-text"
-                        title="ตัวเลือกเพิ่มเติม"
+                        :title="t('task.moreOptions')"
                         @click="activeMenuTaskId = activeMenuTaskId === task.id ? null : task.id"
                       >
                         <AppIcon name="more-horizontal" class="h-3.5 w-3.5" />
@@ -729,7 +730,7 @@ const COLUMN_THEME: Record<
                         class="absolute right-0 top-full z-30 mt-1 w-44 border border-border bg-surface p-1 shadow-lg text-xs"
                       >
                         <p class="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-text-muted">
-                          ย้ายสถานะ
+                          {{ t('task.moveStatus') }}
                         </p>
                         <button
                           v-for="s in TASK_STATUSES"
@@ -824,14 +825,14 @@ const COLUMN_THEME: Record<
                         @click="moveTask(task, 'in_progress')"
                       >
                         <AppIcon name="play" class="h-2.5 w-2.5" />
-                        <span>เริ่มทำ</span>
+                        <span>{{ t('task.startWork') }}</span>
                       </button>
 
                       <template v-else-if="task.status === 'in_progress'">
                         <button
                           type="button"
                           class="border border-border bg-surface-alt px-1.5 py-0.5 text-[10px] text-text-muted transition hover:text-text"
-                          title="ย้อนกลับเป็นรอดำเนินการ"
+                          :title="t('task.moveBackTodo')"
                           @click="moveTask(task, 'todo')"
                         >
                           ←
@@ -842,7 +843,7 @@ const COLUMN_THEME: Record<
                           @click="moveTask(task, 'done')"
                         >
                           <AppIcon name="check" class="h-2.5 w-2.5" />
-                          <span>เสร็จสิ้น</span>
+                          <span>{{ t('task.markDone') }}</span>
                         </button>
                       </template>
 
@@ -852,7 +853,7 @@ const COLUMN_THEME: Record<
                         class="border border-border bg-surface-alt px-2 py-0.5 text-[10px] font-medium text-text-muted transition hover:text-text"
                         @click="moveTask(task, 'in_progress')"
                       >
-                        ↩ ทำต่อ
+                        ↩ {{ t('task.resumeWork') }}
                       </button>
                     </div>
                   </div>
@@ -868,7 +869,7 @@ const COLUMN_THEME: Record<
                     class="flex-1 border border-border bg-surface py-1.5 text-center text-xs font-semibold text-text-muted transition hover:bg-surface-alt hover:text-text"
                     @click="visibleCount[status] += PAGE_SIZE"
                   >
-                    ดูเพิ่ม ({{ Math.min(visibleCount[status], columns[status].length) }}/{{ columns[status].length }})
+                    {{ t('task.loadMoreCount', { shown: Math.min(visibleCount[status], columns[status].length), total: columns[status].length }) }}
                   </button>
                   <button
                     v-if="visibleCount[status] > PAGE_SIZE"
@@ -876,7 +877,7 @@ const COLUMN_THEME: Record<
                     class="border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-text-muted transition hover:bg-surface-alt hover:text-text"
                     @click="visibleCount[status] = PAGE_SIZE"
                   >
-                    ย่อ
+                    {{ t('task.collapse') }}
                   </button>
                 </div>
               </div>
@@ -1033,14 +1034,14 @@ const COLUMN_THEME: Record<
           <div class="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-2.5">
             <div>
               <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
-                ชื่องาน <span class="text-danger">*</span>
+                {{ t('task.titleLabel') }} <span class="text-danger">*</span>
               </label>
               <input
                 ref="titleInput"
                 v-model="newTitle"
                 type="text"
                 maxlength="200"
-                placeholder="เช่น ปรับปรุงหน้าโปรเจกต์"
+                :placeholder="t('task.titleExample')"
                 class="h-9 w-full border border-border bg-surface px-2.5 text-xs text-text placeholder:text-text-muted/60 transition focus:border-primary focus:outline-hidden"
                 @keyup.esc="cancelForm"
               />
@@ -1084,7 +1085,7 @@ const COLUMN_THEME: Record<
               <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">
                 {{ t('task.dueDate') }}
               </label>
-              <AppDatePicker v-model="newDueDate" placeholder="เลือกวันส่ง..." />
+              <AppDatePicker v-model="newDueDate" :placeholder="t('task.dueDatePlaceholder')" />
             </div>
             <div>
               <label class="mb-1 block text-xs font-semibold uppercase tracking-wider text-text">

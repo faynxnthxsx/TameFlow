@@ -181,7 +181,7 @@ async function saveWorkspaceName() {
     return
   }
   showEditWsModal.value = false
-  toast.success('บันทึกชื่อทีมสำเร็จ')
+  toast.success(t('workspace.nameSaved'))
   await refresh()
 }
 
@@ -227,7 +227,7 @@ async function createProject() {
     return
   }
   cancelProjectForm()
-  toast.success('สร้างโปรเจกต์สำเร็จ')
+  toast.success(t('project.createdSuccess'))
   await refresh()
   await navigateTo(`/projects/${created.id}`)
 }
@@ -257,7 +257,7 @@ async function createLink() {
     linkError.value = t('error.generic')
     return
   }
-  toast.success('สร้างลิงก์เชิญสำเร็จ')
+  toast.success(t('workspace.linkCreated'))
   await refresh()
 }
 
@@ -317,7 +317,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
               <span>·</span>
               <span>{{ data.projects.length }} {{ t('workspace.projects') }}</span>
               <span>·</span>
-              <span>เสร็จสิ้น {{ data.doneCount }}/{{ data.taskCount }} {{ t('workspace.tasks') }} ({{ data.progress }}%)</span>
+              <span>{{ t('project.completedLabel') }} {{ data.doneCount }}/{{ data.taskCount }} {{ t('workspace.tasks') }} ({{ data.progress }}%)</span>
             </div>
 
             <div class="mt-0.5 flex flex-wrap items-center gap-2">
@@ -333,7 +333,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
                 v-if="data.myRole === 'owner' || data.myRole === 'admin'"
                 type="button"
                 class="p-1 text-text-muted transition hover:text-primary"
-                title="แก้ไขชื่อทีม"
+                :title="t('workspace.editName')"
                 @click="openEditWsModal"
               >
                 <AppIcon name="settings" class="h-3.5 w-3.5" />
@@ -391,14 +391,14 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
       <!-- PROJECTS & TASKS FILTER BAR                           -->
       <!-- ===================================================== -->
       <div class="mt-4 flex flex-wrap items-center justify-between gap-3 border border-border bg-surface p-2.5 shadow-card">
-        <div class="flex items-center gap-1">
+        <div class="flex flex-wrap items-center gap-1">
           <button
             type="button"
             class="px-3 py-1.5 text-xs font-semibold transition"
             :class="statusFilter === 'all' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:bg-surface-alt hover:text-text'"
             @click="statusFilter = 'all'"
           >
-            โปรเจกต์ทั้งหมด ({{ data.projects.length }})
+            {{ t('workspace.allProjects') }} ({{ data.projects.length }})
           </button>
           <button
             type="button"
@@ -406,7 +406,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
             :class="statusFilter === 'active' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:bg-surface-alt hover:text-text'"
             @click="statusFilter = 'active'"
           >
-            กำลังดำเนินการ ({{ data.projects.filter(p => p.total === 0 || p.done < p.total).length }})
+            {{ t('project.tabActive') }} ({{ data.projects.filter(p => p.total === 0 || p.done < p.total).length }})
           </button>
           <button
             type="button"
@@ -414,7 +414,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
             :class="statusFilter === 'done' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:bg-surface-alt hover:text-text'"
             @click="statusFilter = 'done'"
           >
-            เสร็จสิ้น ({{ data.projects.filter(p => p.total > 0 && p.done === p.total).length }})
+            {{ t('project.tabDone') }} ({{ data.projects.filter(p => p.total > 0 && p.done === p.total).length }})
           </button>
         </div>
 
@@ -489,24 +489,24 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
                 :to="`/projects/${project.id}`"
                 class="shrink-0 border border-primary/30 bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary transition hover:bg-primary hover:text-primary-fg"
               >
-                เปิดบอร์ด →
+                {{ t('project.openBoard') }} →
               </NuxtLink>
             </div>
 
             <!-- Progress + Status Counts -->
             <div class="mt-3.5 flex items-center justify-between gap-3 text-[11px]">
-              <div class="flex items-center gap-3 text-text-muted">
+              <div class="flex flex-wrap items-center gap-3 text-text-muted">
                 <span class="inline-flex items-center gap-1">
                   <span class="h-2 w-2 rounded-full bg-info" />
-                  รอทำ {{ project.todo }}
+                  {{ t('taskStatus.todo') }} {{ project.todo }}
                 </span>
                 <span class="inline-flex items-center gap-1">
                   <span class="h-2 w-2 rounded-full bg-warning" />
-                  กำลังทำ {{ project.inProgress }}
+                  {{ t('taskStatus.in_progress') }} {{ project.inProgress }}
                 </span>
                 <span class="inline-flex items-center gap-1">
                   <span class="h-2 w-2 rounded-full bg-success" />
-                  เสร็จ {{ project.done }}
+                  {{ t('taskStatus.done') }} {{ project.done }}
                 </span>
               </div>
               <span class="font-bold text-primary">{{ project.pct }}%</span>
@@ -518,7 +518,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
             <!-- Recent Tasks Preview inside Project Card (Click to open 2-col TaskDetail Modal!) -->
             <div class="mt-3.5 border-t border-border/60 pt-2.5">
               <div v-if="project.previewTasks.length === 0" class="py-2 text-center text-xs text-text-muted">
-                ยังไม่มีงานในโปรเจกต์นี้
+                {{ t('project.noTasksYet') }}
               </div>
               <ul v-else class="divide-y divide-border/50">
                 <li
@@ -554,7 +554,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
               :to="`/projects/${project.id}`"
               class="text-[11px] font-semibold text-text-muted hover:text-primary"
             >
-              ดูงานทั้งหมด {{ project.total }} รายการ →
+              {{ t('project.viewAllTasksCount', { count: project.total }) }} →
             </NuxtLink>
           </div>
         </div>
@@ -573,7 +573,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
             </span>
             <div>
               <h2 class="text-base font-bold text-text">{{ data.workspace.name }}</h2>
-              <p class="text-[11px] text-text-muted">สมาชิกในทีมและการเชิญเข้าร่วม</p>
+              <p class="text-[11px] text-text-muted">{{ t('workspace.membersAndInvites') }}</p>
             </div>
           </div>
           <button
@@ -593,7 +593,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
             :class="membersModalTab === 'members' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:bg-surface-alt hover:text-text'"
             @click="membersModalTab = 'members'"
           >
-            รายชื่อสมาชิก ({{ data.members.length }})
+            {{ t('workspace.membersListTab', { count: data.members.length }) }}
           </button>
           <button
             type="button"
@@ -601,7 +601,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
             :class="membersModalTab === 'invites' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:bg-surface-alt hover:text-text'"
             @click="membersModalTab = 'invites'"
           >
-            ลิงก์เชิญเข้าทีม ({{ data.links.length }})
+            {{ t('workspace.inviteLinksTab', { count: data.links.length }) }}
           </button>
         </div>
 
@@ -708,14 +708,14 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
     <AppModal :show="showEditWsModal" max-width="max-w-sm" @close="showEditWsModal = false">
       <div>
         <div class="flex items-center justify-between border-b border-border pb-3">
-          <h2 class="text-base font-bold text-text">แก้ไขชื่อทีม</h2>
+          <h2 class="text-base font-bold text-text">{{ t('workspace.editName') }}</h2>
           <button type="button" class="p-1 text-text-muted hover:text-text" @click="showEditWsModal = false">
             <AppIcon name="x" class="h-4 w-4" />
           </button>
         </div>
         <form class="mt-4 space-y-3.5" @submit.prevent="saveWorkspaceName">
           <div>
-            <label class="mb-1 block text-xs font-semibold text-text">ชื่อทีม <span class="text-danger">*</span></label>
+            <label class="mb-1 block text-xs font-semibold text-text">{{ t('workspace.namePlaceholder') }} <span class="text-danger">*</span></label>
             <input
               v-model="editWsName"
               type="text"

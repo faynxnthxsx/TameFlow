@@ -14,6 +14,7 @@ const emit = defineEmits<{ (e: 'close'): void }>()
 
 const { t, locale } = useI18n()
 const supabase = useSupabaseClient()
+const router = useRouter()
 
 const { data, pending, error, refresh } = await useAsyncData(
   `task-${props.taskId}`,
@@ -21,7 +22,7 @@ const { data, pending, error, refresh } = await useAsyncData(
     const taskRes = await supabase
       .from('tasks')
       .select(
-        'id, title, description, status, priority, due_date, assignee_id, created_by, created_at, project_id, workspace_id, project:projects (name), assignee:user_profiles!tasks_assignee_id_fkey (display_name, avatar_url), creator:user_profiles!tasks_created_by_fkey (display_name)'
+        'id, title, description, status, priority, due_date, assignee_id, source_chat_message_id, created_by, created_at, project_id, workspace_id, project:projects (name), assignee:user_profiles!tasks_assignee_id_fkey (display_name, avatar_url), creator:user_profiles!tasks_created_by_fkey (display_name)'
       )
       .eq('id', props.taskId)
       .single()
@@ -77,8 +78,19 @@ const canEdit = computed(() => {
   const d = data.value
   if (!d?.role || !d?.myUserId) return false
   const isOwnTask = Boolean(d.task.created_by && d.task.created_by === d.myUserId)
-  return canEditTask(d.role, isOwnTask)
+  const isAssignedTask = Boolean(d.task.assignee_id && d.task.assignee_id === d.myUserId)
+  return canEditTask(d.role, isOwnTask, isAssignedTask)
 })
+
+function openSourceChat() {
+  const task = data.value?.task
+  if (!task?.source_chat_message_id) return
+  emit('close')
+  router.push({
+    path: '/chat',
+    query: { team: task.workspace_id, msg: task.source_chat_message_id }
+  })
+}
 
 // --- Notice & Toast ---
 const savedNotice = ref('')
@@ -186,7 +198,7 @@ async function addComment() {
     return
   }
   newComment.value = ''
-  showSavedNotice('ส่งความคิดเห็นแล้ว')
+  showSavedNotice(t('task.commentSent'))
   await refresh()
 }
 
@@ -282,7 +294,7 @@ async function updateStatus(nextStatus: TaskStatus) {
     errorMsg.value = t('error.generic')
     return
   }
-  showSavedNotice('เปลี่ยนสถานะแล้ว')
+  showSavedNotice(t('task.statusUpdated'))
   await refresh()
 }
 
@@ -300,7 +312,7 @@ async function updatePriority(nextPriority: TaskPriority) {
     errorMsg.value = t('error.generic')
     return
   }
-  showSavedNotice('เปลี่ยนความสำคัญแล้ว')
+  showSavedNotice(t('task.priorityUpdated'))
   await refresh()
 }
 
@@ -318,7 +330,7 @@ async function updateAssignee(newAssignee: string) {
     errorMsg.value = t('error.generic')
     return
   }
-  showSavedNotice('อัปเดตผู้รับผิดชอบแล้ว')
+  showSavedNotice(t('task.assigneeUpdated'))
   await refresh()
 }
 
@@ -336,7 +348,7 @@ async function updateDueDate(newDueDate: string) {
     errorMsg.value = t('error.generic')
     return
   }
-  showSavedNotice('อัปเดตกำหนดส่งแล้ว')
+  showSavedNotice(t('task.dueDateUpdated'))
   await refresh()
 }
 
@@ -392,6 +404,15 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
           <span class="truncate text-xs font-bold uppercase tracking-wider text-text-muted">
             {{ data.task.project?.name }}
           </span>
+          <button
+            v-if="data.task.source_chat_message_id"
+            type="button"
+            class="inline-flex shrink-0 items-center gap-1 border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary transition hover:bg-primary/15"
+            @click="openSourceChat"
+          >
+            <AppIcon name="chat" class="h-3 w-3" />
+            <span>{{ t('task.fromChatMessage') }}</span>
+          </button>
         </div>
 
         <!-- Right: Save Status / Actions / Close -->
@@ -399,10 +420,10 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
           <span
             v-if="!canEdit"
             class="inline-flex items-center gap-1 border border-border bg-surface-alt px-2.5 py-0.5 text-[11px] font-semibold text-text-muted"
-            title="แก้ไขได้เฉพาะผู้สร้างงาน เจ้าของทีม หรือแอดมิน"
+            :title="t('task.viewOnlyHint')"
           >
             <AppIcon name="info" class="h-3 w-3" />
-            <span>ดูอย่างเดียว</span>
+            <span>{{ t('task.viewOnly') }}</span>
           </span>
 
           <transition name="fade">
@@ -458,7 +479,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
               v-model="editTitle"
               type="text"
               maxlength="200"
-              placeholder="ชื่องาน..."
+              :placeholder="t('task.titlePlaceholder')"
               class="w-full border-b border-transparent bg-transparent pb-1 text-lg font-bold text-text placeholder:text-text-muted/60 transition hover:border-border focus:border-primary focus:outline-hidden"
               @blur="isDirty && saveTextChanges()"
             />
@@ -484,7 +505,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
                 class="min-h-[60px] whitespace-pre-wrap border border-border bg-surface-alt/20 p-2.5 text-xs leading-relaxed"
                 :class="data.task.description ? 'text-text' : 'text-text-muted italic'"
               >
-                {{ data.task.description || 'ไม่มีคำอธิบาย' }}
+                {{ data.task.description || t('task.noDescription') }}
               </div>
             </div>
           </div>
@@ -524,7 +545,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
                 class="inline-flex h-8 items-center gap-1 bg-primary px-3 text-xs font-semibold text-primary-fg shadow-xs transition hover:bg-primary-hover disabled:opacity-50"
               >
                 <AppIcon name="plus" class="h-3.5 w-3.5" />
-                <span>เพิ่ม</span>
+                <span>{{ t('task.add') }}</span>
               </button>
             </form>
 
@@ -564,7 +585,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
                 v-else-if="data.checklist.length > 0 && pendingItems.length === 0"
                 class="border border-success/30 bg-success/5 p-2.5 text-center text-xs font-semibold text-success"
               >
-                ดำเนินการครบทุกขั้นตอนแล้ว!
+                {{ t('task.allStepsDone') }}
               </div>
 
               <p v-else class="text-xs text-text-muted py-1">
@@ -854,7 +875,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
               <AppDatePicker
                 v-if="canEdit"
                 :model-value="editDueDate"
-                placeholder="เลือกวันกำหนดส่ง..."
+                :placeholder="t('task.dueDatePlaceholder')"
                 @update:model-value="updateDueDate($event)"
               />
               <div
@@ -862,7 +883,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
                 class="flex h-9 items-center border border-border bg-surface px-2.5 text-xs"
                 :class="data.task.due_date ? 'text-text font-medium' : 'text-text-muted'"
               >
-                {{ data.task.due_date ? formatDate(data.task.due_date) : 'ไม่ได้ระบุวันกำหนดส่ง' }}
+                {{ data.task.due_date ? formatDate(data.task.due_date) : t('task.noDueDate') }}
               </div>
             </div>
           </div>
@@ -875,7 +896,7 @@ const formatDate = (iso?: string | null) => _formatDate(iso, locale.value)
                 <strong class="text-text">{{ data.task.creator?.display_name ?? '—' }}</strong>
               </div>
               <div class="flex items-center justify-between">
-                <span>วันที่สร้าง</span>
+                <span>{{ t('task.createdDate') }}</span>
                 <span>{{ formatDate(data.task.created_at) }}</span>
               </div>
             </div>

@@ -76,7 +76,7 @@ const tabs = computed(() => [
 ])
 
 const workspaceOptions = computed(() => [
-  { value: 'all', label: 'ทุกทีม (All Teams)' },
+  { value: 'all', label: t('project.allTeams') },
   ...workspaces.value.map((w) => ({ value: w.id, label: w.name }))
 ])
 
@@ -191,7 +191,7 @@ async function createProject() {
     return
   }
   closeCreateModal()
-  toast.success('สร้างโปรเจกต์สำเร็จ')
+  toast.success(t('project.createdSuccess'))
   await refresh()
   await navigateTo(`/projects/${created.id}`)
 }
@@ -314,7 +314,7 @@ async function createProject() {
           class="mt-3 border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text hover:bg-surface-alt"
           @click="search = ''; tab = 'all'; workspaceFilter = 'all'"
         >
-          {{ t('common.clear', 'ล้างตัวกรอง') }}
+          {{ t('common.clear') }}
         </button>
       </div>
 
@@ -357,7 +357,7 @@ async function createProject() {
           <div class="mt-4 border-t border-border/60 pt-3">
             <div class="flex items-center justify-between text-[11px]">
               <span class="text-text-muted">
-                เสร็จสิ้น <strong class="text-text">{{ p.done }}/{{ p.total }}</strong> {{ t('workspace.tasks') }}
+                {{ t('project.completedLabel') }} <strong class="text-text">{{ p.done }}/{{ p.total }}</strong> {{ t('workspace.tasks') }}
               </span>
               <span class="font-bold text-primary">{{ p.pct }}%</span>
             </div>
@@ -370,7 +370,7 @@ async function createProject() {
             <div class="mt-2.5 flex items-center justify-between text-[11px] text-text-muted">
               <span>{{ formatDate(p.updated_at ?? p.created_at) }}</span>
               <span class="font-semibold text-primary transition group-hover:translate-x-0.5">
-                เปิดบอร์ดงาน →
+                {{ t('project.openBoard') }} →
               </span>
             </div>
           </div>
@@ -420,7 +420,7 @@ async function createProject() {
             </div>
 
             <span class="text-xs font-semibold text-primary transition group-hover:translate-x-0.5">
-              เปิดบอร์ด →
+              {{ t('project.openBoard') }} →
             </span>
           </div>
         </NuxtLink>
@@ -488,7 +488,7 @@ async function createProject() {
         <form class="mt-4 space-y-3.5" @submit.prevent="createProject">
           <div>
             <label class="mb-1 block text-xs font-semibold text-text">
-              เลือกทีม (Workspace) <span class="text-danger">*</span>
+              {{ t('project.selectWorkspace') }} <span class="text-danger">*</span>
             </label>
             <select
               v-model="newProjWorkspaceId"

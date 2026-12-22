@@ -146,9 +146,13 @@ const tasksInCurrentMonthCount = computed(() => {
 const filterInfoText = computed(() => {
   if (!isFiltered.value) return ''
   const total = filteredTasks.value.length
-  if (total === 0) return 'ไม่พบงานที่ตรงกับตัวกรองนี้'
-  if (viewMode.value === 'list') return `พบ ${total} งานที่ตรงกับตัวกรอง`
-  return `พบ ${total} งานที่ตรงกับตัวกรอง (อยู่ในเดือน ${monthLabel.value} จำนวน ${tasksInCurrentMonthCount.value} งาน)`
+  if (total === 0) return t('calendar.noMatch')
+  if (viewMode.value === 'list') return t('calendar.foundInList', { total })
+  return t('calendar.foundInMonth', {
+    total,
+    month: monthLabel.value,
+    inMonth: tasksInCurrentMonthCount.value
+  })
 })
 
 function resetFilters() {
@@ -260,8 +264,8 @@ const groupedListTasks = computed(() => {
 function formatGroupDate(key: string) {
   if (key === todayKey) return `${t('calendar.today')} (${formatDate(key)})`
   const diff = daysUntil(key)
-  if (diff === 1) return `พรุ่งนี้ (${formatDate(key)})`
-  if (diff < 0) return `เลยกำหนด ${Math.abs(diff)} วัน (${formatDate(key)})`
+  if (diff === 1) return `${t('calendar.tomorrow')} (${formatDate(key)})`
+  if (diff < 0) return `${t('calendar.overdueDays', { days: Math.abs(diff) })} (${formatDate(key)})`
   return formatDate(key)
 }
 
@@ -280,16 +284,16 @@ const projectOptions = computed(() =>
 )
 
 const projectFilterOptions = computed(() => [
-  { value: 'all', label: 'ทุกโปรเจกต์' },
+  { value: 'all', label: t('calendar.allProjects') },
   ...(data.value?.projects ?? []).map((p) => ({ value: p.id, label: p.name }))
 ])
 
-const statusFilterOptions = [
-  { value: 'all', label: 'ทุกสถานะ' },
-  { value: 'todo', label: 'รอดำเนินการ' },
-  { value: 'in_progress', label: 'กำลังดำเนินการ' },
-  { value: 'done', label: 'เสร็จสิ้น' }
-]
+const statusFilterOptions = computed(() => [
+  { value: 'all', label: t('calendar.allStatuses') },
+  { value: 'todo', label: t('taskStatus.todo') },
+  { value: 'in_progress', label: t('taskStatus.in_progress') },
+  { value: 'done', label: t('taskStatus.done') }
+])
 
 const priorityOptions = computed(() =>
   TASK_PRIORITIES.map((p) => ({ value: p, label: t(`taskPriority.${p}`) }))
@@ -363,7 +367,7 @@ watch(taskModal.refreshTrigger, () => refresh())
             @click="viewMode = 'month'"
           >
             <AppIcon name="calendar" class="h-3.5 w-3.5" />
-            <span>เดือน</span>
+            <span>{{ t('calendar.viewMonth') }}</span>
           </button>
           <button
             type="button"
@@ -372,7 +376,7 @@ watch(taskModal.refreshTrigger, () => refresh())
             @click="viewMode = 'list'"
           >
             <AppIcon name="list" class="h-3.5 w-3.5" />
-            <span>รายการ</span>
+            <span>{{ t('calendar.viewList') }}</span>
           </button>
         </div>
 
@@ -420,7 +424,7 @@ watch(taskModal.refreshTrigger, () => refresh())
     <div class="mt-3.5 border border-border bg-surface p-2.5 shadow-card">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="text-xs font-semibold text-text-muted">ตัวกรอง:</span>
+          <span class="text-xs font-semibold text-text-muted">{{ t('calendar.filters') }}:</span>
           
           <!-- Project Filter -->
           <div class="w-44">
@@ -438,13 +442,13 @@ watch(taskModal.refreshTrigger, () => refresh())
             class="border border-border px-2 py-0.5 text-xs text-text-muted hover:text-danger hover:border-danger transition-colors"
             @click="resetFilters"
           >
-            ล้างตัวกรอง
+            {{ t('calendar.clearFilters') }}
           </button>
         </div>
 
         <!-- Quick filter active indicator badge -->
         <div v-if="activeQuickFilter !== 'all'" class="flex items-center gap-1.5 text-xs text-primary font-medium">
-          <span>● กรองโดย: {{ t(`calendar.${activeQuickFilter}`) }}</span>
+          <span>● {{ t('calendar.filteringBy') }}: {{ t(`calendar.${activeQuickFilter}`) }}</span>
         </div>
       </div>
 
@@ -459,7 +463,7 @@ watch(taskModal.refreshTrigger, () => refresh())
           class="font-semibold text-primary underline hover:opacity-80"
           @click="viewMode = 'list'"
         >
-          สลับไปดูในมุมมองรายการ (List view) เพื่อดูทั้งหมด &rarr;
+          {{ t('calendar.switchToList') }} &rarr;
         </button>
       </div>
     </div>
@@ -470,8 +474,9 @@ watch(taskModal.refreshTrigger, () => refresh())
         <!-- MONTH VIEW -->
         <div
           v-if="viewMode === 'month'"
-          class="overflow-hidden border border-border bg-surface shadow-card"
+          class="overflow-x-auto border border-border bg-surface shadow-card"
         >
+          <div class="min-w-[600px]">
           <!-- Weekday Headers -->
           <div class="grid grid-cols-7 border-b border-border bg-surface-alt">
             <div
@@ -568,11 +573,12 @@ watch(taskModal.refreshTrigger, () => refresh())
                     v-if="(tasksByDay[dayKey(cell)] ?? []).length > 3"
                     class="self-start border border-primary/20 bg-primary/10 px-1 py-0.2 text-[10px] font-bold text-primary"
                   >
-                    +{{ (tasksByDay[dayKey(cell)] ?? []).length - 3 }} เพิ่มเติม
+                    {{ t('calendar.moreCount', { count: (tasksByDay[dayKey(cell)] ?? []).length - 3 }) }}
                   </span>
                 </div>
               </template>
             </div>
+          </div>
           </div>
         </div>
 
@@ -582,12 +588,12 @@ watch(taskModal.refreshTrigger, () => refresh())
           class="border border-border bg-surface p-4 shadow-card"
         >
           <div class="flex items-center justify-between border-b border-border pb-3">
-            <h2 class="text-sm font-bold text-text sm:text-base">รายการงานตามกำหนดส่ง (Agenda)</h2>
-            <span class="text-xs text-text-muted">{{ filteredTasks.length }} งาน</span>
+            <h2 class="text-sm font-bold text-text sm:text-base">{{ t('calendar.agendaTitle') }}</h2>
+            <span class="text-xs text-text-muted">{{ filteredTasks.length }} {{ t('calendar.tasksUnit') }}</span>
           </div>
 
           <div v-if="groupedListTasks.length === 0" class="py-12 text-center text-xs text-text-muted">
-            {{ isFiltered ? 'ไม่พบงานที่ตรงกับตัวกรองนี้' : t('calendar.empty') }}
+            {{ isFiltered ? t('calendar.noMatch') : t('calendar.empty') }}
           </div>
 
           <div v-else class="mt-3 space-y-4">
@@ -603,7 +609,7 @@ watch(taskModal.refreshTrigger, () => refresh())
                   :class="daysUntil(grp.dateKey) < 0 ? 'bg-danger' : grp.dateKey === todayKey ? 'bg-primary' : 'bg-text-muted'"
                 />
                 <span class="text-xs font-bold text-text">{{ grp.label }}</span>
-                <span class="text-[10px] text-text-muted">({{ grp.tasks.length }} งาน)</span>
+                <span class="text-[10px] text-text-muted">({{ grp.tasks.length }} {{ t('calendar.tasksUnit') }})</span>
               </div>
 
               <!-- Tasks List -->
@@ -622,7 +628,7 @@ watch(taskModal.refreshTrigger, () => refresh())
                       >
                         {{ tk.title }}
                       </p>
-                      <p class="truncate text-[10px] text-text-muted">{{ tk.project?.name || 'ไม่มีโปรเจกต์' }}</p>
+                      <p class="truncate text-[10px] text-text-muted">{{ tk.project?.name || t('calendar.noProject') }}</p>
                     </div>
 
                     <div class="flex items-center gap-2 shrink-0">
@@ -630,7 +636,7 @@ watch(taskModal.refreshTrigger, () => refresh())
                         class="px-1.5 py-0.5 text-[10px] font-medium"
                         :class="tk.status === 'done' ? 'bg-success/10 text-success' : tk.status === 'in_progress' ? 'bg-primary/10 text-primary' : 'bg-surface text-text-muted'"
                       >
-                        {{ tk.status === 'done' ? 'เสร็จสิ้น' : tk.status === 'in_progress' ? 'กำลังดำเนินการ' : 'รอดำเนินการ' }}
+                        {{ t(`taskStatus.${tk.status}`) }}
                       </span>
                       <AppIcon name="chevron-right" class="h-3 w-3 text-text-muted/40 group-hover:text-primary transition-colors" />
                     </div>
@@ -671,11 +677,11 @@ watch(taskModal.refreshTrigger, () => refresh())
           <div>
             <div class="flex items-center justify-between border-b border-border pb-2">
               <h2 class="text-xs font-bold text-text uppercase tracking-wider">{{ t('calendar.upcoming') }}</h2>
-              <span class="text-[11px] text-text-muted">{{ filteredOpenTasks.length }} งาน</span>
+              <span class="text-[11px] text-text-muted">{{ filteredOpenTasks.length }} {{ t('calendar.tasksUnit') }}</span>
             </div>
 
             <p v-if="upcoming.length === 0" class="py-6 text-center text-xs text-text-muted">
-              {{ isFiltered ? 'ไม่พบงานที่ตรงกับตัวกรอง' : t('calendar.noUpcoming') }}
+              {{ isFiltered ? t('calendar.noMatch') : t('calendar.noUpcoming') }}
             </p>
 
             <ul v-else class="mt-2 space-y-1">
@@ -712,7 +718,7 @@ watch(taskModal.refreshTrigger, () => refresh())
             class="mt-2.5 flex items-center justify-center gap-1 border-t border-border/60 pt-2 text-xs font-medium text-primary hover:underline w-full"
             @click="viewMode = 'list'"
           >
-            <span>ดูทั้งหมด ({{ filteredOpenTasks.length }}) ในมุมมองรายการ</span>
+            <span>{{ t('calendar.viewAllInList', { count: filteredOpenTasks.length }) }}</span>
             <AppIcon name="chevron-right" class="h-3 w-3" />
           </button>
         </div>
@@ -772,14 +778,14 @@ watch(taskModal.refreshTrigger, () => refresh())
             </div>
             <div class="grid grid-cols-2 gap-2">
               <div>
-                <label class="mb-1 block text-xs font-medium text-text">วันที่กำหนดส่ง</label>
+                <label class="mb-1 block text-xs font-medium text-text">{{ t('task.dueDate') }}</label>
                 <AppDatePicker
                   v-model="newDueDate"
-                  placeholder="เลือกวันกำหนดส่ง..."
+                  :placeholder="t('task.dueDatePlaceholder')"
                 />
               </div>
               <div>
-                <label class="mb-1 block text-xs font-medium text-text">ความสำคัญ</label>
+                <label class="mb-1 block text-xs font-medium text-text">{{ t('task.priority') }}</label>
                 <AppSelect
                   v-model="newPriority"
                   :options="priorityOptions"

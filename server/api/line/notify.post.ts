@@ -1,6 +1,7 @@
 import { defineEventHandler, readBody } from 'h3'
 import { serverSupabaseServiceRole } from '#supabase/server'
-import { linePush, buildFlexBubble, TF_PRIMARY } from '../../utils/line'
+import { linePush, buildFlexBubble } from '../../utils/line'
+import { resolveSiteUrl } from '../../../app/utils/reminders'
 
 export default defineEventHandler(async (event) => {
   const { assigneeId, taskTitle, projectName, projectId } = await readBody(event)
@@ -22,9 +23,13 @@ export default defineEventHandler(async (event) => {
   const lineUserId = (profile as any)?.line_user_id
   if (!lineUserId) return { error: 'User does not have a LINE User ID' }
 
+  const siteUrl = resolveSiteUrl(
+    (config.public?.siteUrl as string | undefined) || process.env.NUXT_PUBLIC_SITE_URL,
+    process.env.VERCEL_URL
+  )
   const taskUrl = projectId
-    ? `http://localhost:3000/projects/${projectId}`
-    : 'http://localhost:3000/'
+    ? `${siteUrl}/projects/${projectId}`
+    : `${siteUrl}/my-tasks`
 
   try {
     const bubble = buildFlexBubble({

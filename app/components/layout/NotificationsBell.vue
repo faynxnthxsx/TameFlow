@@ -5,6 +5,7 @@ import { timeAgo } from '~/utils/dates'
 const { t, locale } = useI18n()
 const supabase = useSupabaseClient()
 const user = useSupabaseUser()
+const router = useRouter()
 const taskModal = useTaskModal()
 
 interface Invite {
@@ -14,12 +15,20 @@ interface Invite {
   created_at: string
 }
 
-type NotificationType = 'task_assigned' | 'task_comment' | 'task_due_soon' | 'task_overdue'
+type NotificationType =
+  | 'task_assigned'
+  | 'task_comment'
+  | 'task_due_soon'
+  | 'task_overdue'
+  | 'chat_mention'
+  | 'chat_reply'
 
 interface AppNotification {
   id: string
   type: NotificationType
   task_id: string | null
+  workspace_id: string | null
+  chat_message_id: string | null
   title: string
   body: string
   read_at: string | null
@@ -40,11 +49,21 @@ async function loadInvites() {
 }
 
 async function loadNotifications() {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('notifications')
-    .select('id, type, task_id, title, body, read_at, created_at')
+    .select('id, type, task_id, workspace_id, chat_message_id, title, body, read_at, created_at')
     .order('created_at', { ascending: false })
     .limit(30)
+  if (error) {
+    // Graceful fallback before new migration is applied
+    const fb = await supabase
+      .from('notifications')
+      .select('id, type, task_id, workspace_id, title, body, read_at, created_at')
+      .order('created_at', { ascending: false })
+      .limit(30)
+    notifications.value = (fb.data ?? []) as AppNotification[]
+    return
+  }
   notifications.value = (data ?? []) as AppNotification[]
 }
 
@@ -102,11 +121,16 @@ const ROLE_BADGE: Record<string, string> = {
   viewer: 'bg-surface-alt text-text-muted'
 }
 
-const TYPE_STYLE: Record<NotificationType, { icon: 'user' | 'chat' | 'calendar'; cls: string }> = {
+const TYPE_STYLE: Record<
+  NotificationType,
+  { icon: 'user' | 'chat' | 'calendar' | 'at-sign' | 'reply'; cls: string }
+> = {
   task_assigned: { icon: 'user', cls: 'bg-primary/10 text-primary' },
   task_comment: { icon: 'chat', cls: 'bg-info/10 text-info' },
   task_due_soon: { icon: 'calendar', cls: 'bg-warning/10 text-warning' },
-  task_overdue: { icon: 'calendar', cls: 'bg-danger/10 text-danger' }
+  task_overdue: { icon: 'calendar', cls: 'bg-danger/10 text-danger' },
+  chat_mention: { icon: 'at-sign', cls: 'bg-brand-accent/10 text-brand-accent' },
+  chat_reply: { icon: 'reply', cls: 'bg-info/10 text-info' }
 }
 
 async function markRead(n: AppNotification) {
@@ -126,7 +150,16 @@ async function markAllRead() {
 async function openNotification(n: AppNotification) {
   open.value = false
   await markRead(n)
-  if (n.task_id) taskModal.open(n.task_id)
+  if (n.task_id) {
+    taskModal.open(n.task_id)
+  } else if (n.workspace_id && (n.type === 'chat_mention' || n.type === 'chat_reply')) {
+    router.push({
+      path: '/chat',
+      query: n.chat_message_id
+        ? { team: n.workspace_id, msg: n.chat_message_id }
+        : { team: n.workspace_id }
+    })
+  }
 }
 </script>
 
@@ -232,7 +265,7 @@ async function openNotification(n: AppNotification) {
                     </p>
                     <p class="truncate text-sm font-medium text-text">{{ n.title }}</p>
                     <p
-                      v-if="n.type === 'task_comment' && n.body"
+                      v-if="(n.type === 'task_comment' || n.type === 'chat_mention' || n.type === 'chat_reply') && n.body"
                       class="mt-0.5 truncate text-xs text-text-muted"
                     >
                       {{ n.body }}

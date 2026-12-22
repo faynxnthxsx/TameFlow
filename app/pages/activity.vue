@@ -1,25 +1,59 @@
 <script setup lang="ts">
 import { timeAgo as _timeAgo } from '~/utils/dates'
+
 const { t, locale } = useI18n()
 const supabase = useSupabaseClient()
 const router = useRouter()
 const taskModal = useTaskModal()
 
+type ActivityAction =
+  | 'project_created'
+  | 'task_created'
+  | 'task_status_changed'
+  | 'task_assigned'
+  | 'task_completed'
+  | 'task_commented'
+  | 'chat_to_task'
+  | 'member_joined'
+  | 'member_role_changed'
+
 interface FeedItem {
   id: string
-  kind: 'task' | 'project'
+  action: ActivityAction
+  kind: 'task' | 'project' | 'member'
   at: string
   title: string
+  detail: string | null
   status: string | null
   team: string | null
-  tag: string | null // project name (tasks only)
+  tag: string | null
   actorName: string | null
   actorAvatar: string | null
-  createdBy: string | null
+  actorId: string | null
   assigneeId: string | null
-  complete: boolean // task marked done
+  complete: boolean
   link: string
   taskId: string | null
+}
+
+function buildDetail(action: ActivityAction, meta: Record<string, any> | null): string | null {
+  if (!meta) return null
+  if (action === 'task_status_changed' && meta.from_status && meta.to_status) {
+    return `${t(`taskStatus.${meta.from_status}`)} → ${t(`taskStatus.${meta.to_status}`)}`
+  }
+  if (action === 'task_assigned' && meta.assignee_name) {
+    return `→ ${meta.assignee_name}`
+  }
+  if (action === 'task_commented' && meta.snippet) {
+    return `"${meta.snippet}"`
+  }
+  if (action === 'member_role_changed' && meta.from_role && meta.to_role) {
+    return `${t(`role.${meta.from_role}`)} → ${t(`role.${meta.to_role}`)}`
+  }
+  if (action === 'member_joined' && meta.role) {
+    return t(`role.${meta.role}`)
+  }
+  return null
 }
 
 const { data, pending, refresh } = await useAsyncData(
@@ -28,6 +62,58 @@ const { data, pending, refresh } = await useAsyncData(
     const { data: auth } = await supabase.auth.getUser()
     const myId = auth.user?.id ?? null
 
+    // Primary: unified activity_logs table
+    const logRes = await supabase
+      .from('activity_logs')
+      .select(
+        'id, workspace_id, actor_id, action, entity_type, entity_id, title, metadata, created_at, workspace:workspaces (name), actor:user_profiles!activity_logs_actor_id_fkey (display_name, avatar_url)'
+      )
+      .order('created_at', { ascending: false })
+      .limit(150)
+
+    if (!logRes.error && logRes.data) {
+      const items: FeedItem[] = (logRes.data as any[]).map((row) => {
+        const action = row.action as ActivityAction
+        const meta = (row.metadata ?? {}) as Record<string, any>
+        const kind: FeedItem['kind'] =
+          row.entity_type === 'project'
+            ? 'project'
+            : row.entity_type === 'member'
+              ? 'member'
+              : 'task'
+        const status = typeof meta.status === 'string' ? meta.status : null
+        const complete = action === 'task_completed' || status === 'done'
+        const link =
+          kind === 'project' && row.entity_id
+            ? `/projects/${row.entity_id}`
+            : kind === 'member'
+              ? '/members'
+              : row.entity_id
+                ? `/tasks/${row.entity_id}`
+                : '/'
+        return {
+          id: row.id,
+          action,
+          kind,
+          at: row.created_at,
+          title: row.title || '—',
+          detail: buildDetail(action, meta),
+          status,
+          team: row.workspace?.name ?? null,
+          tag: typeof meta.project_name === 'string' ? meta.project_name : null,
+          actorName: row.actor?.display_name ?? null,
+          actorAvatar: row.actor?.avatar_url ?? null,
+          actorId: row.actor_id ?? null,
+          assigneeId: typeof meta.assignee_id === 'string' ? meta.assignee_id : null,
+          complete,
+          link,
+          taskId: kind === 'task' ? row.entity_id : null
+        }
+      })
+      return { myId, items }
+    }
+
+    // Fallback when activity_logs migration has not been pushed yet
     const [tasksRes, projectsRes] = await Promise.all([
       supabase
         .from('tasks')
@@ -46,33 +132,37 @@ const { data, pending, refresh } = await useAsyncData(
     ])
 
     const items: FeedItem[] = [
-      ...(tasksRes.data ?? []).map((tk): FeedItem => ({
+      ...(tasksRes.data ?? []).map((tk: any): FeedItem => ({
         id: `t-${tk.id}`,
+        action: tk.status === 'done' ? 'task_completed' : 'task_created',
         kind: 'task',
         at: tk.created_at,
         title: tk.title,
+        detail: null,
         status: tk.status,
         team: tk.project?.workspace?.name ?? null,
         tag: tk.project?.name ?? null,
         actorName: tk.creator?.display_name || null,
         actorAvatar: tk.creator?.avatar_url ?? null,
-        createdBy: tk.created_by,
+        actorId: tk.created_by,
         assigneeId: tk.assignee_id,
         complete: tk.status === 'done',
         link: `/tasks/${tk.id}`,
         taskId: tk.id
       })),
-      ...(projectsRes.data ?? []).map((p): FeedItem => ({
+      ...(projectsRes.data ?? []).map((p: any): FeedItem => ({
         id: `p-${p.id}`,
+        action: 'project_created',
         kind: 'project',
         at: p.created_at,
         title: p.name,
+        detail: null,
         status: null,
         team: p.workspace?.name ?? null,
         tag: null,
         actorName: p.creator?.display_name || null,
         actorAvatar: p.creator?.avatar_url ?? null,
-        createdBy: p.created_by,
+        actorId: p.created_by,
         assigneeId: null,
         complete: false,
         link: `/projects/${p.id}`,
@@ -88,7 +178,6 @@ const { data, pending, refresh } = await useAsyncData(
 const allItems = computed(() => data.value?.items ?? [])
 const myId = computed(() => data.value?.myId ?? null)
 
-// --- Filter / View / Search state ---
 type FilterMode = 'all' | 'open' | 'done' | 'project' | 'assigned' | 'created'
 const activeFilter = ref<FilterMode>('all')
 const search = ref('')
@@ -96,11 +185,10 @@ const team = ref('all')
 const sort = ref<'newest' | 'oldest'>('newest')
 const view = ref<'list' | 'grid'>('list')
 const shown = ref(12)
-
 const PAGE = 12
 
 function isMine(i: FeedItem) {
-  return !!myId.value && i.createdBy === myId.value
+  return !!myId.value && i.actorId === myId.value
 }
 function assignedToMe(i: FeedItem) {
   return !!myId.value && i.kind === 'task' && i.assigneeId === myId.value
@@ -119,7 +207,6 @@ const sortOptions = computed(() => [
   { value: 'oldest', label: t('activity.sortOldest') }
 ])
 
-// Counts for each filter
 const counts = computed(() => ({
   all: allItems.value.length,
   open: allItems.value.filter((i) => i.kind === 'task' && !i.complete).length,
@@ -141,7 +228,6 @@ const filterTabs = computed<{ key: FilterMode; label: string; count: number; ico
 const filtered = computed(() => {
   let list = allItems.value
 
-  // Primary mode filter
   if (activeFilter.value === 'open') {
     list = list.filter((i) => i.kind === 'task' && !i.complete)
   } else if (activeFilter.value === 'done') {
@@ -154,17 +240,16 @@ const filtered = computed(() => {
     list = list.filter(isMine)
   }
 
-  // Workspace team filter
   if (team.value !== 'all') {
     list = list.filter((i) => i.team === team.value)
   }
 
-  // Search query (matches title, actor, workspace team, project tag)
   if (search.value.trim()) {
     const q = search.value.trim().toLowerCase()
     list = list.filter(
       (i) =>
         i.title.toLowerCase().includes(q) ||
+        (i.detail && i.detail.toLowerCase().includes(q)) ||
         (i.actorName && i.actorName.toLowerCase().includes(q)) ||
         (i.tag && i.tag.toLowerCase().includes(q)) ||
         (i.team && i.team.toLowerCase().includes(q))
@@ -181,16 +266,21 @@ const hasMore = computed(() => filtered.value.length > shown.value)
 
 watch([activeFilter, team, sort, search], () => (shown.value = PAGE))
 
-// --- Date bucketing ---
 function bucketLabel(iso: string) {
   const d = new Date(iso)
   const now = new Date()
-  const isSameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+  const isSameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
   if (isSameDay) return t('activity.today')
 
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
-  const isYesterday = d.getFullYear() === yesterday.getFullYear() && d.getMonth() === yesterday.getMonth() && d.getDate() === yesterday.getDate()
+  const isYesterday =
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate()
   if (isYesterday) return t('activity.yesterday')
 
   return d.toLocaleDateString(locale.value, { day: 'numeric', month: 'long', year: 'numeric' })
@@ -207,13 +297,60 @@ const groups = computed(() => {
   return out
 })
 
+const ACTION_STYLE: Record<ActivityAction, { icon: string; tint: string; badge: string }> = {
+  project_created: {
+    icon: 'projects',
+    tint: 'bg-brand-accent/10 text-brand-accent',
+    badge: 'border-brand-accent/30 bg-brand-accent/10 text-brand-accent'
+  },
+  task_created: {
+    icon: 'tasks',
+    tint: 'bg-primary/10 text-primary',
+    badge: 'border-primary/30 bg-primary/10 text-primary'
+  },
+  chat_to_task: {
+    icon: 'chat',
+    tint: 'bg-info/10 text-info',
+    badge: 'border-info/30 bg-info/10 text-info'
+  },
+  task_status_changed: {
+    icon: 'play',
+    tint: 'bg-warning/10 text-warning',
+    badge: 'border-warning/30 bg-warning/10 text-warning'
+  },
+  task_assigned: {
+    icon: 'user',
+    tint: 'bg-primary/10 text-primary',
+    badge: 'border-primary/30 bg-primary/10 text-primary'
+  },
+  task_completed: {
+    icon: 'check',
+    tint: 'bg-success/10 text-success',
+    badge: 'border-success/30 bg-success/10 text-success'
+  },
+  task_commented: {
+    icon: 'chat',
+    tint: 'bg-info/10 text-info',
+    badge: 'border-info/30 bg-info/10 text-info'
+  },
+  member_joined: {
+    icon: 'user-plus',
+    tint: 'bg-success/10 text-success',
+    badge: 'border-success/30 bg-success/10 text-success'
+  },
+  member_role_changed: {
+    icon: 'members',
+    tint: 'bg-warning/10 text-warning',
+    badge: 'border-warning/30 bg-warning/10 text-warning'
+  }
+}
+
 const timeAgo = (iso?: string | null) => _timeAgo(iso, locale.value)
 
-// Click handler for entire card
 function handleItemClick(item: FeedItem) {
   if (item.kind === 'task' && item.taskId) {
     taskModal.open(item.taskId)
-  } else if (item.kind === 'project') {
+  } else {
     router.push(item.link)
   }
 }
@@ -244,7 +381,6 @@ watch(taskModal.refreshTrigger, () => refresh())
 
     <!-- Search & Control Toolbar -->
     <div class="mt-4 flex flex-wrap items-center justify-between gap-3 border border-border bg-surface p-3 shadow-card">
-      <!-- Search Input -->
       <div class="relative min-w-[14rem] flex-1 sm:max-w-md">
         <AppIcon name="search" class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
         <input
@@ -264,7 +400,6 @@ watch(taskModal.refreshTrigger, () => refresh())
         </button>
       </div>
 
-      <!-- Secondary Controls (Team Filter, Sort, View mode) -->
       <div class="flex flex-wrap items-center gap-2">
         <div class="w-36">
           <AppSelect v-model="team" :options="teamOptions" icon="workspace" />
@@ -273,7 +408,6 @@ watch(taskModal.refreshTrigger, () => refresh())
           <AppSelect v-model="sort" :options="sortOptions" icon="reports" />
         </div>
 
-        <!-- List / Grid Toggle -->
         <div class="flex border border-border bg-surface p-0.5">
           <button
             type="button"
@@ -297,7 +431,7 @@ watch(taskModal.refreshTrigger, () => refresh())
       </div>
     </div>
 
-    <!-- Filter Tabs (Clean i18n, distinct count) -->
+    <!-- Filter Tabs -->
     <div class="mt-3 flex flex-wrap gap-1 border border-border bg-surface p-1 shadow-card">
       <button
         v-for="f in filterTabs"
@@ -307,7 +441,7 @@ watch(taskModal.refreshTrigger, () => refresh())
         :class="activeFilter === f.key ? 'bg-primary text-primary-fg shadow-xs' : 'text-text-muted hover:bg-surface-alt hover:text-text'"
         @click="activeFilter = f.key"
       >
-        <AppIcon :name="f.icon" class="h-3.5 w-3.5" />
+        <AppIcon :name="f.icon as any" class="h-3.5 w-3.5" />
         <span>{{ f.label }}</span>
         <span
           class="px-1.5 py-0.2 text-[10px] font-bold"
@@ -318,7 +452,7 @@ watch(taskModal.refreshTrigger, () => refresh())
       </button>
     </div>
 
-    <!-- Filter Status & Feedback Banner -->
+    <!-- Filter Status Banner -->
     <div
       v-if="activeFilter !== 'all' || team !== 'all' || search"
       class="mt-2.5 flex flex-wrap items-center justify-between gap-2 border border-primary/20 bg-primary/5 px-3 py-1.5 text-xs text-primary"
@@ -326,7 +460,7 @@ watch(taskModal.refreshTrigger, () => refresh())
       <div class="flex flex-wrap items-center gap-2">
         <span class="font-semibold">{{ t('activity.filterLabel') }}:</span>
         <span class="rounded bg-primary/10 px-1.5 py-0.5 font-bold">
-          {{ filterTabs.find((t) => t.key === activeFilter)?.label }}
+          {{ filterTabs.find((tb) => tb.key === activeFilter)?.label }}
         </span>
         <span v-if="team !== 'all'" class="rounded bg-primary/10 px-1.5 py-0.5">
           {{ t('activity.teamLabel') }}: {{ team }}
@@ -341,14 +475,13 @@ watch(taskModal.refreshTrigger, () => refresh())
 
       <button
         type="button"
-        class="font-semibold underline hover:text-primary-dark"
+        class="font-semibold underline hover:text-primary-hover"
         @click="activeFilter = 'all'; team = 'all'; search = ''"
       >
         {{ t('activity.resetAllFilters') }}
       </button>
     </div>
 
-    <!-- Loading / Empty -->
     <p v-if="pending" class="py-12 text-center text-sm text-text-muted">{{ t('common.loading') }}</p>
 
     <div
@@ -359,9 +492,7 @@ watch(taskModal.refreshTrigger, () => refresh())
       <p class="font-semibold text-text">
         {{ allItems.length === 0 ? t('activity.empty') : t('activity.emptyFiltered') }}
       </p>
-      <p class="text-xs text-text-muted">
-        {{ t('activity.emptyHint') }}
-      </p>
+      <p class="text-xs text-text-muted">{{ t('activity.emptyHint') }}</p>
       <button
         type="button"
         class="mt-2 border border-border px-3 py-1.5 text-xs font-semibold text-text hover:bg-surface-alt"
@@ -379,7 +510,7 @@ watch(taskModal.refreshTrigger, () => refresh())
           <h2 class="text-xs font-bold uppercase tracking-wider text-text-muted">{{ group.label }}</h2>
         </div>
 
-        <!-- List View (Entire Card is Clickable) -->
+        <!-- List View -->
         <ul v-if="view === 'list'" class="space-y-2">
           <li
             v-for="item in group.items"
@@ -387,44 +518,20 @@ watch(taskModal.refreshTrigger, () => refresh())
             class="group flex cursor-pointer items-center gap-3 border border-border bg-surface p-3 shadow-card transition hover:border-primary hover:bg-surface-alt/30"
             @click="handleItemClick(item)"
           >
-            <!-- Distinct Action Icon -->
             <span
               class="grid h-8 w-8 shrink-0 place-items-center"
-              :class="item.complete ? 'bg-success/10 text-success' : item.kind === 'project' ? 'bg-brand-accent/10 text-brand-accent' : 'bg-primary/10 text-primary'"
+              :class="ACTION_STYLE[item.action].tint"
             >
-              <AppIcon
-                :name="item.complete ? 'check' : item.kind === 'project' ? 'projects' : 'tasks'"
-                class="h-4 w-4"
-              />
+              <AppIcon :name="ACTION_STYLE[item.action].icon as any" class="h-4 w-4" />
             </span>
 
-            <!-- Main Info -->
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
-                <!-- Status Badge -->
                 <span
-                  v-if="item.complete"
-                  class="border border-success/30 bg-success/10 px-1.5 py-0.2 text-[10px] font-bold text-success"
+                  class="border px-1.5 py-0.2 text-[10px] font-bold"
+                  :class="ACTION_STYLE[item.action].badge"
                 >
-                  ✓ {{ t('activity.statusDone') }}
-                </span>
-                <span
-                  v-else-if="item.kind === 'task' && item.status === 'in_progress'"
-                  class="border border-primary/30 bg-primary/10 px-1.5 py-0.2 text-[10px] font-bold text-primary"
-                >
-                  {{ t('activity.statusInProgress') }}
-                </span>
-                <span
-                  v-else-if="item.kind === 'task'"
-                  class="border border-border bg-surface-alt px-1.5 py-0.2 text-[10px] font-medium text-text-muted"
-                >
-                  {{ t('activity.statusTodo') }}
-                </span>
-                <span
-                  v-else
-                  class="border border-brand-accent/30 bg-brand-accent/10 px-1.5 py-0.2 text-[10px] font-bold text-brand-accent"
-                >
-                  {{ t('activity.typeProject') }}
+                  {{ t(`activity.actions.${item.action}`) }}
                 </span>
 
                 <span class="truncate text-xs font-bold text-text group-hover:text-primary">
@@ -432,7 +539,10 @@ watch(taskModal.refreshTrigger, () => refresh())
                 </span>
               </div>
 
-              <!-- Meta info tags -->
+              <p v-if="item.detail" class="mt-0.5 truncate text-[11px] text-text-muted">
+                {{ item.detail }}
+              </p>
+
               <div class="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
                 <span v-if="item.team" class="truncate">{{ item.team }}</span>
                 <span
@@ -442,11 +552,12 @@ watch(taskModal.refreshTrigger, () => refresh())
                   <AppIcon name="projects" class="h-3 w-3 text-text-muted" />
                   {{ item.tag }}
                 </span>
-                <span class="text-[10px] text-text-muted/80">{{ t('activity.clickToView') }}</span>
+                <span class="text-[10px] text-text-muted/80 sm:hidden">
+                  {{ item.actorName ?? '—' }} · {{ timeAgo(item.at) }}
+                </span>
               </div>
             </div>
 
-            <!-- Actor & Time -->
             <div class="hidden shrink-0 items-center gap-2 sm:flex">
               <AppAvatar :src="item.actorAvatar" :name="item.actorName" size="h-6 w-6" />
               <div class="text-right">
@@ -457,7 +568,7 @@ watch(taskModal.refreshTrigger, () => refresh())
           </li>
         </ul>
 
-        <!-- Grid View (Entire Card is Clickable) -->
+        <!-- Grid View -->
         <div v-else class="grid gap-2.5 sm:grid-cols-2">
           <div
             v-for="item in group.items"
@@ -469,36 +580,22 @@ watch(taskModal.refreshTrigger, () => refresh())
               <div class="flex items-center gap-1.5">
                 <span
                   class="grid h-6 w-6 place-items-center"
-                  :class="item.complete ? 'bg-success/10 text-success' : item.kind === 'project' ? 'bg-brand-accent/10 text-brand-accent' : 'bg-primary/10 text-primary'"
+                  :class="ACTION_STYLE[item.action].tint"
                 >
-                  <AppIcon
-                    :name="item.complete ? 'check' : item.kind === 'project' ? 'projects' : 'tasks'"
-                    class="h-3.5 w-3.5"
-                  />
+                  <AppIcon :name="ACTION_STYLE[item.action].icon as any" class="h-3.5 w-3.5" />
                 </span>
                 <span
-                  v-if="item.complete"
-                  class="border border-success/30 bg-success/10 px-1 py-0.2 text-[9px] font-bold text-success"
+                  class="border px-1.5 py-0.2 text-[9px] font-bold"
+                  :class="ACTION_STYLE[item.action].badge"
                 >
-                  {{ t('activity.statusDone') }}
-                </span>
-                <span
-                  v-else-if="item.kind === 'task' && item.status === 'in_progress'"
-                  class="border border-primary/30 bg-primary/10 px-1 py-0.2 text-[9px] font-bold text-primary"
-                >
-                  {{ t('activity.statusInProgress') }}
-                </span>
-                <span
-                  v-else-if="item.kind === 'task'"
-                  class="border border-border bg-surface-alt px-1 py-0.2 text-[9px] font-medium text-text-muted"
-                >
-                  {{ t('activity.statusTodo') }}
+                  {{ t(`activity.actions.${item.action}`) }}
                 </span>
               </div>
               <span class="text-[10px] text-text-muted">{{ timeAgo(item.at) }}</span>
             </div>
 
             <p class="truncate text-xs font-bold text-text group-hover:text-primary">{{ item.title }}</p>
+            <p v-if="item.detail" class="truncate text-[11px] text-text-muted">{{ item.detail }}</p>
 
             <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
               <span v-if="item.team" class="truncate">{{ item.team }}</span>
@@ -515,7 +612,6 @@ watch(taskModal.refreshTrigger, () => refresh())
         </div>
       </section>
 
-      <!-- Load more button -->
       <div v-if="hasMore" class="pt-2 text-center">
         <button
           type="button"

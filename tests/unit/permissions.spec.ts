@@ -22,11 +22,16 @@ describe('resolveCapabilities', () => {
     expect(caps.editOwnTask).toBe(true)
   })
 
-  it('lets only owners and admins manage chat settings', () => {
+  it('lets only owners and admins manage chat settings, while contributors can pin', () => {
     expect(resolveCapabilities('owner').manageChat).toBe(true)
     expect(resolveCapabilities('admin').manageChat).toBe(true)
     expect(resolveCapabilities('member').manageChat).toBe(false)
     expect(resolveCapabilities('viewer').manageChat).toBe(false)
+
+    expect(resolveCapabilities('owner').pinChat).toBe(true)
+    expect(resolveCapabilities('admin').pinChat).toBe(true)
+    expect(resolveCapabilities('member').pinChat).toBe(true)
+    expect(resolveCapabilities('viewer').pinChat).toBe(false)
   })
 })
 
@@ -35,12 +40,13 @@ describe('canEditTask', () => {
     expect(canEditTask('admin', false)).toBe(true)
   })
 
-  it('allows members to edit only their own task', () => {
-    expect(canEditTask('member', true)).toBe(true)
-    expect(canEditTask('member', false)).toBe(false)
+  it('allows members to edit tasks they created or are assigned to', () => {
+    expect(canEditTask('member', true, false)).toBe(true)
+    expect(canEditTask('member', false, true)).toBe(true)
+    expect(canEditTask('member', false, false)).toBe(false)
   })
 
   it('never allows viewers to edit', () => {
-    expect(canEditTask('viewer', true)).toBe(false)
+    expect(canEditTask('viewer', true, true)).toBe(false)
   })
 })

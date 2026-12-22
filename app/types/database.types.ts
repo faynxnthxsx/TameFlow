@@ -154,6 +154,7 @@ export type Database = {
           type: string
           assignee_id: string | null
           due_date: string | null
+          source_chat_message_id: string | null
           created_by: string | null
           created_at: string
           updated_at: string
@@ -170,6 +171,7 @@ export type Database = {
           type?: string
           assignee_id?: string | null
           due_date?: string | null
+          source_chat_message_id?: string | null
           created_by?: string | null
           created_at?: string
           updated_at?: string
@@ -185,6 +187,7 @@ export type Database = {
           type?: string
           assignee_id?: string | null
           due_date?: string | null
+          source_chat_message_id?: string | null
           created_by?: string | null
           created_at?: string
           updated_at?: string
@@ -354,9 +357,10 @@ export type Database = {
         Row: {
           id: string
           user_id: string
-          type: 'task_assigned' | 'task_comment' | 'task_due_soon' | 'task_overdue'
+          type: 'task_assigned' | 'task_comment' | 'task_due_soon' | 'task_overdue' | 'chat_mention' | 'chat_reply'
           task_id: string | null
           workspace_id: string | null
+          chat_message_id: string | null
           actor_id: string | null
           title: string
           body: string
@@ -367,9 +371,10 @@ export type Database = {
         Insert: {
           id?: string
           user_id: string
-          type: 'task_assigned' | 'task_comment' | 'task_due_soon' | 'task_overdue'
+          type: 'task_assigned' | 'task_comment' | 'task_due_soon' | 'task_overdue' | 'chat_mention' | 'chat_reply'
           task_id?: string | null
           workspace_id?: string | null
+          chat_message_id?: string | null
           actor_id?: string | null
           title: string
           body?: string
@@ -381,6 +386,153 @@ export type Database = {
           read_at?: string | null
         }
         Relationships: []
+      }
+      chat_messages: {
+        Row: {
+          id: string
+          workspace_id: string
+          user_id: string
+          body: string
+          reply_to_id: string | null
+          thread_root_id: string | null
+          is_pinned: boolean
+          pinned_at: string | null
+          pinned_by: string | null
+          attachment_url: string | null
+          attachment_name: string | null
+          attachment_type: string | null
+          attachment_size: number | null
+          mentions: string[]
+          linked_task_id: string | null
+          created_at: string
+          updated_at: string | null
+        }
+        Insert: {
+          id?: string
+          workspace_id: string
+          user_id: string
+          body?: string
+          reply_to_id?: string | null
+          thread_root_id?: string | null
+          is_pinned?: boolean
+          pinned_at?: string | null
+          pinned_by?: string | null
+          attachment_url?: string | null
+          attachment_name?: string | null
+          attachment_type?: string | null
+          attachment_size?: number | null
+          mentions?: string[]
+          linked_task_id?: string | null
+          created_at?: string
+          updated_at?: string | null
+        }
+        Update: {
+          body?: string
+          is_pinned?: boolean
+          pinned_at?: string | null
+          pinned_by?: string | null
+          linked_task_id?: string | null
+          updated_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'chat_messages_workspace_id_fkey'
+            columns: ['workspace_id']
+            isOneToOne: false
+            referencedRelation: 'workspaces'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'chat_messages_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: false
+            referencedRelation: 'user_profiles'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'chat_messages_linked_task_id_fkey'
+            columns: ['linked_task_id']
+            isOneToOne: false
+            referencedRelation: 'tasks'
+            referencedColumns: ['id']
+          }
+        ]
+      }
+      workspace_chat_settings: {
+        Row: {
+          workspace_id: string
+          color: string
+          updated_at: string
+        }
+        Insert: {
+          workspace_id: string
+          color?: string
+          updated_at?: string
+        }
+        Update: {
+          color?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      activity_logs: {
+        Row: {
+          id: string
+          workspace_id: string
+          actor_id: string | null
+          action:
+            | 'project_created'
+            | 'task_created'
+            | 'task_status_changed'
+            | 'task_assigned'
+            | 'task_completed'
+            | 'task_commented'
+            | 'chat_to_task'
+            | 'member_joined'
+            | 'member_role_changed'
+          entity_type: 'project' | 'task' | 'chat' | 'member'
+          entity_id: string | null
+          title: string
+          metadata: Record<string, unknown>
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          workspace_id: string
+          actor_id?: string | null
+          action:
+            | 'project_created'
+            | 'task_created'
+            | 'task_status_changed'
+            | 'task_assigned'
+            | 'task_completed'
+            | 'task_commented'
+            | 'chat_to_task'
+            | 'member_joined'
+            | 'member_role_changed'
+          entity_type: 'project' | 'task' | 'chat' | 'member'
+          entity_id?: string | null
+          title?: string
+          metadata?: Record<string, unknown>
+          created_at?: string
+        }
+        Update: never
+        Relationships: [
+          {
+            foreignKeyName: 'activity_logs_workspace_id_fkey'
+            columns: ['workspace_id']
+            isOneToOne: false
+            referencedRelation: 'workspaces'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'activity_logs_actor_id_fkey'
+            columns: ['actor_id']
+            isOneToOne: false
+            referencedRelation: 'user_profiles'
+            referencedColumns: ['id']
+          }
+        ]
       }
       task_comments: {
         Row: {

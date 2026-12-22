@@ -5,6 +5,7 @@ export interface Capabilities {
   manageMembers: boolean
   manageProjects: boolean
   manageChat: boolean
+  pinChat: boolean
   createTask: boolean
   editAnyTask: boolean
   editOwnTask: boolean
@@ -18,6 +19,7 @@ const CAPABILITIES_BY_ROLE: Record<WorkspaceRole, Capabilities> = {
     manageMembers: true,
     manageProjects: true,
     manageChat: true,
+    pinChat: true,
     createTask: true,
     editAnyTask: true,
     editOwnTask: true,
@@ -29,6 +31,7 @@ const CAPABILITIES_BY_ROLE: Record<WorkspaceRole, Capabilities> = {
     manageMembers: true,
     manageProjects: true,
     manageChat: true,
+    pinChat: true,
     createTask: true,
     editAnyTask: true,
     editOwnTask: true,
@@ -40,6 +43,7 @@ const CAPABILITIES_BY_ROLE: Record<WorkspaceRole, Capabilities> = {
     manageMembers: false,
     manageProjects: false,
     manageChat: false,
+    pinChat: true,
     createTask: true,
     editAnyTask: false,
     editOwnTask: true,
@@ -51,6 +55,7 @@ const CAPABILITIES_BY_ROLE: Record<WorkspaceRole, Capabilities> = {
     manageMembers: false,
     manageProjects: false,
     manageChat: false,
+    pinChat: false,
     createTask: false,
     editAnyTask: false,
     editOwnTask: false,
@@ -63,9 +68,13 @@ export function resolveCapabilities(role: WorkspaceRole): Capabilities {
   return CAPABILITIES_BY_ROLE[role]
 }
 
-export function canEditTask(role: WorkspaceRole, isOwnTask: boolean): boolean {
+export function canEditTask(
+  role: WorkspaceRole,
+  isOwnTask: boolean,
+  isAssignedTask = false
+): boolean {
   const caps = resolveCapabilities(role)
-  return caps.editAnyTask || (caps.editOwnTask && isOwnTask)
+  return caps.editAnyTask || (caps.editOwnTask && (isOwnTask || isAssignedTask))
 }
 
 // ─── UI constants ────────────────────────────────────────────────────────────

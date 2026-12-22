@@ -10,6 +10,7 @@ watch(() => route.fullPath, () => (open.value = false))
 // กำหนดปุ่มเเละไอคอนเมนูนำทางใน sidebar 
 const navItems: Array<{ key: string; icon: string; to?: string }> = [
   { key: 'nav.dashboard', icon: 'dashboard', to: '/' },
+  { key: 'nav.myTasks', icon: 'check-square', to: '/my-tasks' },
   { key: 'nav.workspaces', icon: 'workspace', to: '/workspaces' },
   { key: 'nav.invitations', icon: 'mail', to: '/invitations' },
   { key: 'nav.chat', icon: 'chat', to: '/chat' },

@@ -3,6 +3,7 @@ import { resolveCapabilities, ROLE_BADGE_CLASSES } from '~/utils/permissions'
 import type { WorkspaceRole } from '~/utils/permissions'
 
 const { t } = useI18n()
+const route = useRoute()
 const supabase = useSupabaseClient()
 
 const ASSIGNABLE_ROLES = ['admin', 'member', 'viewer'] as const
@@ -75,8 +76,15 @@ const { data, pending, refresh } = await useAsyncData(
   { lazy: true }
 )
 
-const search = ref('')
+const search = ref(typeof route.query.q === 'string' ? route.query.q : '')
 const roleFilter = ref('all')
+
+watch(
+  () => route.query.q,
+  (q) => {
+    if (typeof q === 'string') search.value = q
+  }
+)
 
 const roleFilterOptions = computed(() => [
   { value: 'all', label: t('members.allRoles') },
@@ -223,7 +231,7 @@ function getActiveTasks(userId: string): number {
 
       <div class="col-span-2 border border-border bg-surface p-3.5 shadow-card sm:col-span-1">
         <div class="flex items-center justify-between">
-          <span class="text-xs font-medium text-text-muted">สังกัดทั้งหมด (Roles)</span>
+          <span class="text-xs font-medium text-text-muted">{{ t('members.totalRoles') }}</span>
           <span class="grid h-7 w-7 place-items-center bg-success/10 text-success">
             <AppIcon name="check" class="h-3.5 w-3.5" />
           </span>
@@ -247,7 +255,7 @@ function getActiveTasks(userId: string): number {
           v-if="search"
           type="button"
           class="absolute right-2.5 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center text-text-muted hover:text-text"
-          :title="t('common.clear', 'ล้างคำค้นหา')"
+          :title="t('common.clear')"
           @click="search = ''"
         >
           <AppIcon name="x" class="h-3.5 w-3.5" />
@@ -276,13 +284,13 @@ function getActiveTasks(userId: string): number {
       class="mt-4 border border-dashed border-border bg-surface/50 p-12 text-center text-text-muted"
     >
       <AppIcon name="search" class="mx-auto mb-2 h-8 w-8 text-text-muted/40" />
-      <p class="font-semibold text-text">ไม่พบสมาชิกที่ตรงกับเงื่อนไขการค้นหา</p>
+      <p class="font-semibold text-text">{{ t('members.noMatch') }}</p>
       <button
         type="button"
         class="mt-2 border border-border px-3 py-1.5 text-xs text-text hover:bg-surface-alt"
         @click="search = ''; roleFilter = 'all'"
       >
-        ล้างตัวกรอง (Reset filters)
+        {{ t('members.resetFilters') }}
       </button>
     </div>
 
